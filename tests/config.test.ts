@@ -1,0 +1,85 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  createDefaultConfig,
+  loadConfig,
+  slugify,
+  writeConfig,
+} from "../src/lib/config.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "jumby-cli-config-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe("config", () => {
+  it("slugifies arbitrary game names into kebab-case", () => {
+    expect(slugify("My Racing Game!")).toBe("my-racing-game");
+    expect(slugify("  Space_Invaders 2099  ")).toBe("space-invaders-2099");
+    expect(slugify("!")).toBe("jumby-game");
+  });
+
+  it("writes and loads a valid jumby.config.json", async () => {
+    const dir = await makeTempDir();
+    const cfg = createDefaultConfig({ name: "Star Hopper" });
+    await writeConfig(dir, cfg);
+
+    const loaded = await loadConfig(dir);
+    expect(loaded.exists).toBe(true);
+    expect(loaded.errors).toEqual([]);
+    expect(loaded.config).toEqual({
+      schemaVersion: 1,
+      name: "Star Hopper",
+      slug: "star-hopper",
+      engine: "custom",
+      entry: "dist/index.html",
+      sdk: {
+        package: "@jumby/game-sdk",
+        version: "^0.1.0",
+      },
+      build: {
+        command: "npm run build",
+        output: "dist",
+      },
+    });
+  });
+
+  it("reports missing config file clearly", async () => {
+    const dir = await makeTempDir();
+    const loaded = await loadConfig(dir);
+    expect(loaded.exists).toBe(false);
+    expect(loaded.config).toBeUndefined();
+    expect(loaded.errors[0]).toContain("Missing jumby.config.json");
+  });
+
+  it("reports schema errors for invalid config values", async () => {
+    const dir = await makeTempDir();
+    await writeFile(
+      path.join(dir, "jumby.config.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        name: "",
+        slug: "Invalid Slug!",
+        sdk: { package: "wrong-pkg", version: "" },
+        build: { command: "", output: "" },
+      })
+    );
+
+    const loaded = await loadConfig(dir);
+    expect(loaded.exists).toBe(true);
+    expect(loaded.config).toBeUndefined();
+    expect(loaded.errors.length).toBeGreaterThanOrEqual(4);
+  });
+});
