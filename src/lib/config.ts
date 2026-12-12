@@ -8,57 +8,100 @@ import {
 } from "./constants.js";
 
 const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const LEADERBOARD_ID_REGEX = /^[a-z0-9][a-z0-9_-]*$/;
 
-export const jumbyConfigSchema = z.object({
-  schemaVersion: z.literal(1),
+export const leaderboardDefinitionSchema = z.object({
+  id: z
+    .string()
+    .trim()
+    .min(1, "Leaderboard id must not be empty")
+    .max(64, "Leaderboard id must be 64 characters or fewer")
+    .regex(
+      LEADERBOARD_ID_REGEX,
+      "Leaderboard id must be lowercase alphanumeric with hyphens or underscores"
+    ),
   name: z
     .string()
     .trim()
-    .min(1, "Game name must not be empty")
-    .max(100, "Game name must be 100 characters or fewer"),
-  slug: z
-    .string()
-    .trim()
-    .min(2, "Game slug must be at least 2 characters")
-    .max(64, "Game slug must be 64 characters or fewer")
-    .regex(
-      SLUG_REGEX,
-      "Game slug must be lowercase kebab-case (letters, numbers, and hyphens)"
-    ),
-  gameId: z.string().trim().min(1).optional(),
-  description: z.string().trim().max(500).optional(),
-  engine: z.string().trim().min(1).default("custom"),
-  entry: z
-    .string()
-    .trim()
-    .min(1, "Entry point must not be empty")
-    .default("dist/index.html"),
-  sdk: z.object({
-    package: z.literal(SDK_PACKAGE_NAME, {
-      errorMap: () => ({
-        message: `SDK package must be "${SDK_PACKAGE_NAME}"`,
-      }),
-    }),
-    version: z.string().trim().min(1, "SDK version range must not be empty"),
-  }),
-  build: z.object({
-    command: z.string().trim().min(1, "Build command must not be empty"),
-    output: z.string().trim().min(1, "Build output directory must not be empty"),
-  }),
-  assets: z
-    .object({
-      cover: z.string().trim().min(1).optional(),
-      screenshots: z.array(z.string().trim().min(1)).max(10).optional(),
-    })
-    .optional(),
-  runtime: z
-    .object({
-      orientation: z.enum(["any", "landscape", "portrait"]).optional(),
-      mobile: z.boolean().optional(),
-      maxBundleSizeMb: z.number().positive().max(100).optional(),
-    })
-    .optional(),
+    .min(1, "Leaderboard name must not be empty")
+    .max(100, "Leaderboard name must be 100 characters or fewer"),
+  sort: z.enum(["desc", "asc"]).default("desc"),
+  period: z
+    .enum(["all_time", "daily", "weekly", "monthly"])
+    .default("all_time"),
 });
+
+export type LeaderboardDefinition = z.infer<typeof leaderboardDefinitionSchema>;
+
+export const jumbyConfigSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    name: z
+      .string()
+      .trim()
+      .min(1, "Game name must not be empty")
+      .max(100, "Game name must be 100 characters or fewer"),
+    slug: z
+      .string()
+      .trim()
+      .min(2, "Game slug must be at least 2 characters")
+      .max(64, "Game slug must be 64 characters or fewer")
+      .regex(
+        SLUG_REGEX,
+        "Game slug must be lowercase kebab-case (letters, numbers, and hyphens)"
+      ),
+    gameId: z.string().trim().min(1).optional(),
+    description: z.string().trim().max(500).optional(),
+    engine: z.string().trim().min(1).default("custom"),
+    entry: z
+      .string()
+      .trim()
+      .min(1, "Entry point must not be empty")
+      .default("dist/index.html"),
+    sdk: z.object({
+      package: z.literal(SDK_PACKAGE_NAME, {
+        errorMap: () => ({
+          message: `SDK package must be "${SDK_PACKAGE_NAME}"`,
+        }),
+      }),
+      version: z.string().trim().min(1, "SDK version range must not be empty"),
+    }),
+    build: z.object({
+      command: z.string().trim().min(1, "Build command must not be empty"),
+      output: z
+        .string()
+        .trim()
+        .min(1, "Build output directory must not be empty"),
+    }),
+    assets: z
+      .object({
+        cover: z.string().trim().min(1).optional(),
+        screenshots: z.array(z.string().trim().min(1)).max(10).optional(),
+      })
+      .optional(),
+    runtime: z
+      .object({
+        orientation: z.enum(["any", "landscape", "portrait"]).optional(),
+        mobile: z.boolean().optional(),
+        maxBundleSizeMb: z.number().positive().max(100).optional(),
+      })
+      .optional(),
+    leaderboards: z.array(leaderboardDefinitionSchema).max(20).optional(),
+  })
+  .superRefine((cfg, ctx) => {
+    if (!cfg.leaderboards) return;
+    const seen = new Set<string>();
+    cfg.leaderboards.forEach((lb, index) => {
+      if (seen.has(lb.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["leaderboards", index, "id"],
+          message: `Duplicate leaderboard id "${lb.id}"`,
+        });
+      }
+      seen.add(lb.id);
+    });
+  });
 
 export type JumbyConfig = z.infer<typeof jumbyConfigSchema>;
 
@@ -82,6 +125,7 @@ export function createDefaultConfig(params: {
   buildOutput?: string;
   entry?: string;
   sdkVersion?: string;
+  leaderboards?: LeaderboardDefinition[];
 }): JumbyConfig {
   const output = params.buildOutput ?? "dist";
   return {
@@ -98,6 +142,7 @@ export function createDefaultConfig(params: {
       command: params.buildCommand ?? "npm run build",
       output,
     },
+    ...(params.leaderboards ? { leaderboards: params.leaderboards } : {}),
   };
 }
 

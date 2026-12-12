@@ -158,8 +158,8 @@ export function createProgram(): Command {
     .option("--skip-build", "Skip running the build command before publishing")
     .option("--dry-run", "Run build, validation, and packaging without uploading")
     .option("--draft", "Upload build without immediately publishing a public release")
+    .option("--archive", "Upload a single ZIP archive instead of per-file artifacts")
     .option("--strict", "Treat validation warnings as errors")
-    .option("--no-wait", "Return immediately after upload confirmation without polling")
     .option("--json", "Output publish result as JSON")
     .action(async (opts) => {
       await runPublish({
@@ -168,8 +168,8 @@ export function createProgram(): Command {
         skipBuild: opts.skipBuild,
         dryRun: opts.dryRun,
         draft: opts.draft,
+        archive: opts.archive,
         strict: opts.strict,
-        wait: opts.wait,
         json: opts.json,
       });
     });

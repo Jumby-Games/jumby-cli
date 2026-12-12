@@ -3,9 +3,11 @@ import path from "node:path";
 import pc from "picocolors";
 import {
   DEFAULT_MAX_BUNDLE_SIZE_BYTES,
+  MAX_ARTIFACT_FILE_COUNT,
   MAX_FILE_COUNT,
   MAX_SINGLE_FILE_SIZE_BYTES,
   PLATFORM_MAX_BUNDLE_SIZE_BYTES,
+  SDK_MAJOR_VERSION,
   SDK_PACKAGE_NAME,
 } from "../lib/constants.js";
 import { loadConfig, type JumbyConfig } from "../lib/config.js";
@@ -54,11 +56,36 @@ const FORBIDDEN_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
   { pattern: /(^|\/)\.git(\/|$)/i, label: ".git directory" },
   { pattern: /(^|\/)node_modules(\/|$)/i, label: "node_modules directory" },
   { pattern: /\.(pem|key|p12|pfx)$/i, label: "private key or certificate" },
-  { pattern: /\.(exe|dll|so|dylib|bat|cmd|sh)$/i, label: "executable binary/script" },
+  {
+    pattern: /\.(exe|dll|so|dylib|bat|cmd|sh)$/i,
+    label: "executable binary/script",
+  },
 ];
 
 const SUPPORTED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]);
+
+export function isValidArtifactPath(relativePath: string): boolean {
+  return (
+    relativePath.length > 0 &&
+    relativePath.length <= 240 &&
+    relativePath
+      .split("/")
+      .every((part) => /^[A-Za-z0-9_@-][A-Za-z0-9_.@-]*$/.test(part))
+  );
+}
+
+export function isV1SdkVersionRange(versionRange: string): boolean {
+  const trimmed = versionRange.trim();
+  if (trimmed.startsWith("workspace:") || trimmed === "latest") {
+    return true;
+  }
+  const match = trimmed.match(/(\d+)\.\d+\.\d+/);
+  if (!match) {
+    return trimmed === String(SDK_MAJOR_VERSION) || trimmed.startsWith(`${SDK_MAJOR_VERSION}.`);
+  }
+  return Number(match[1]) === SDK_MAJOR_VERSION;
+}
 
 async function pathExists(target: string): Promise<boolean> {
   try {
@@ -81,6 +108,7 @@ async function inspectSdkIntegration(
   hasSdkImport: boolean;
   hasInitializeCall: boolean;
   hasLifecycleCall: boolean;
+  hasShellHooks: boolean;
 }> {
   const dirsToScan: string[] = [];
   const srcDir = path.join(projectDir, "src");
@@ -94,6 +122,7 @@ async function inspectSdkIntegration(
   let hasSdkImport = false;
   let hasInitializeCall = false;
   let hasLifecycleCall = false;
+  let hasShellHooks = false;
 
   for (const dir of dirsToScan) {
     const collected = await collectDirectoryFiles(dir);
@@ -108,7 +137,8 @@ async function inspectSdkIntegration(
       const content = await readFile(file.absolutePath, "utf8");
       if (
         content.includes(SDK_PACKAGE_NAME) ||
-        /\bnew\s+Jumby\s*\(/.test(content)
+        /\bnew\s+Jumby\s*\(/.test(content) ||
+        /\bwindow\.JumbySDK\b/.test(content)
       ) {
         hasSdkImport = true;
       }
@@ -116,6 +146,9 @@ async function inspectSdkIntegration(
         hasInitializeCall = true;
       }
       if (
+        /\b(?:jumby|sdk)\.(ready|start|pause|resume|over|restart|report)\s*\(/.test(
+          content
+        ) ||
         /lifecycle\.(ready|start|pause|resume|over|restart)\s*\(/.test(
           content
         ) ||
@@ -123,10 +156,21 @@ async function inspectSdkIntegration(
       ) {
         hasLifecycleCall = true;
       }
+      if (
+        /\.on\s*\(\s*["']game\.(pause|resume|audioMute)["']/.test(content) ||
+        /["']game\.audioMute["']/.test(content)
+      ) {
+        hasShellHooks = true;
+      }
     }
   }
 
-  return { hasSdkImport, hasInitializeCall, hasLifecycleCall };
+  return {
+    hasSdkImport,
+    hasInitializeCall,
+    hasLifecycleCall,
+    hasShellHooks,
+  };
 }
 
 export async function runValidate(
@@ -155,6 +199,14 @@ export async function runValidate(
   }
 
   const config = loaded.config;
+  if (config && !isV1SdkVersionRange(config.sdk.version)) {
+    issues.push({
+      code: "SDK_VERSION_OUTDATED",
+      severity: "warning",
+      message: `jumby.config.json specifies sdk.version "${config.sdk.version}", which is outside v${SDK_MAJOR_VERSION}.`,
+      hint: `Update sdk.version to "^${SDK_MAJOR_VERSION}.0.0" for the v${SDK_MAJOR_VERSION} protocol.`,
+    });
+  }
 
   // Check package.json & @jumby/game-sdk dependency
   const pkgPath = path.join(projectDir, "package.json");
@@ -168,23 +220,34 @@ export async function runValidate(
   } else {
     try {
       const pkg = JSON.parse(await readFile(pkgPath, "utf8")) as PackageJsonShape;
-      const inDeps = Boolean(pkg.dependencies?.[SDK_PACKAGE_NAME]);
-      const inDevDeps = Boolean(pkg.devDependencies?.[SDK_PACKAGE_NAME]);
+      const depVersion = pkg.dependencies?.[SDK_PACKAGE_NAME];
+      const devDepVersion = pkg.devDependencies?.[SDK_PACKAGE_NAME];
 
-      if (!inDeps && !inDevDeps) {
+      if (!depVersion && !devDepVersion) {
         issues.push({
           code: "SDK_DEPENDENCY_MISSING",
           severity: "error",
           message: `Required dependency "${SDK_PACKAGE_NAME}" is missing from package.json.`,
           hint: `Run \`npm install ${SDK_PACKAGE_NAME}\` and wire up initialization in your game.`,
         });
-      } else if (!inDeps && inDevDeps) {
-        issues.push({
-          code: "SDK_IN_DEV_DEPENDENCIES",
-          severity: "warning",
-          message: `"${SDK_PACKAGE_NAME}" is listed under devDependencies instead of dependencies.`,
-          hint: `Move "${SDK_PACKAGE_NAME}" to "dependencies" in package.json.`,
-        });
+      } else {
+        if (!depVersion && devDepVersion) {
+          issues.push({
+            code: "SDK_IN_DEV_DEPENDENCIES",
+            severity: "warning",
+            message: `"${SDK_PACKAGE_NAME}" is listed under devDependencies instead of dependencies.`,
+            hint: `Move "${SDK_PACKAGE_NAME}" to "dependencies" in package.json.`,
+          });
+        }
+        const declared = depVersion ?? devDepVersion ?? "";
+        if (declared && !isV1SdkVersionRange(declared)) {
+          issues.push({
+            code: "SDK_VERSION_OUTDATED",
+            severity: "warning",
+            message: `package.json declares "${SDK_PACKAGE_NAME}": "${declared}", expected v${SDK_MAJOR_VERSION} (^${SDK_MAJOR_VERSION}.0.0).`,
+            hint: `Upgrade "${SDK_PACKAGE_NAME}" to "^${SDK_MAJOR_VERSION}.0.0".`,
+          });
+        }
       }
     } catch (err) {
       issues.push({
@@ -206,8 +269,8 @@ export async function runValidate(
     issues.push({
       code: "SDK_IMPORT_MISSING",
       severity: "error",
-      message: `No "${SDK_PACKAGE_NAME}" import or Jumby instance found in src/ or build output.`,
-      hint: `Import { Jumby } from "${SDK_PACKAGE_NAME}" and call jumby.initialize({ gameId }).`,
+      message: `No "${SDK_PACKAGE_NAME}" import, Jumby instance, or window.JumbySDK found in src/ or build output.`,
+      hint: `Import { jumby } from "${SDK_PACKAGE_NAME}" and call await jumby.initialize({ gameId }).`,
     });
   } else {
     if (!sdkScan.hasInitializeCall) {
@@ -222,8 +285,18 @@ export async function runValidate(
       issues.push({
         code: "SDK_LIFECYCLE_MISSING",
         severity: "warning",
-        message: "No Jumby lifecycle event (`game.ready` / `jumby.lifecycle.ready()`) detected.",
-        hint: "Call `jumby.lifecycle.ready()` once your game finishes loading.",
+        message:
+          "No Jumby lifecycle call (`jumby.ready()` / `jumby.start()`) detected.",
+        hint: "Call `jumby.ready()` once loaded and `jumby.start()` when gameplay begins.",
+      });
+    }
+    if (!sdkScan.hasShellHooks) {
+      issues.push({
+        code: "SDK_SHELL_HOOKS_MISSING",
+        severity: "warning",
+        message:
+          'No shell pause/audio listeners (`jumby.on("game.pause", ...)` / `jumby.on("game.audioMute", ...)`) detected.',
+        hint: 'Register `jumby.on("game.pause", ...)` and `jumby.on("game.audioMute", ...)` so shell overlays and ads pause/mute cleanly.',
       });
     }
   }
@@ -262,6 +335,14 @@ export async function runValidate(
           hint: "Ensure your build generates an index.html at the configured entry path.",
         });
       } else {
+        if (relEntry !== "index.html") {
+          issues.push({
+            code: "ENTRY_NOT_ROOT_INDEX",
+            severity: "warning",
+            message: `Entry file "${relEntry}" is not "index.html" at the root of "${config.build.output}".`,
+            hint: "Jumby artifact hosting serves index.html from the root of the build output directory.",
+          });
+        }
         const html = await readFile(entryPath, "utf8");
         if (!/<!doctype\s+html|<html[\s>]|<script[\s>]/i.test(html)) {
           issues.push({
@@ -312,6 +393,13 @@ export async function runValidate(
           message: `Build output has ${collected.files.length} files, exceeding the limit of ${MAX_FILE_COUNT}.`,
           hint: "Bundle assets or sprite sheets to reduce total file count.",
         });
+      } else if (collected.files.length > MAX_ARTIFACT_FILE_COUNT) {
+        issues.push({
+          code: "ARTIFACT_FILE_COUNT_EXCEEDED",
+          severity: "warning",
+          message: `Build output has ${collected.files.length} files, exceeding the direct artifact upload limit of ${MAX_ARTIFACT_FILE_COUNT}.`,
+          hint: "Reduce file count below 250 (e.g. sprite atlases) for direct artifact hosting, or publish with --archive.",
+        });
       }
 
       if (collected.totalBytes > maxBundleSizeBytes) {
@@ -333,6 +421,7 @@ export async function runValidate(
           });
         }
 
+        let isForbidden = false;
         for (const rule of FORBIDDEN_PATTERNS) {
           if (rule.pattern.test(file.relativePath)) {
             issues.push({
@@ -341,8 +430,18 @@ export async function runValidate(
               message: `Forbidden ${rule.label} found in build output: "${file.relativePath}".`,
               hint: "Exclude sensitive or non-runtime files from your build output.",
             });
+            isForbidden = true;
             break;
           }
+        }
+
+        if (!isForbidden && !isValidArtifactPath(file.relativePath)) {
+          issues.push({
+            code: "INVALID_ASSET_PATH",
+            severity: "error",
+            message: `Build output file "${file.relativePath}" uses characters or length not allowed by Jumby artifact hosting.`,
+            hint: "Use paths <= 240 chars with segments starting with [A-Za-z0-9_@-] and containing only [A-Za-z0-9_.@-].",
+          });
         }
 
         if (file.relativePath.endsWith(".map")) {

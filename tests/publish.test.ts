@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -8,6 +8,9 @@ import type { FetchLike } from "../src/lib/api-client.js";
 
 const tempDirs: string[] = [];
 const origEnv = { ...process.env };
+
+const GAME_UUID = "11111111-1111-4111-8111-111111111111";
+const BUILD_UUID = "22222222-2222-4222-8222-222222222222";
 
 async function makeValidProject(): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "jumby-cli-pub-"));
@@ -73,66 +76,86 @@ describe("jumby publish", () => {
     expect(res1.checksumSha256).toBe(res2.checksumSha256);
   });
 
-  it("uploads directly via signed R2 URL, finalizes build, and polls to published state", async () => {
+  it("publishes via jumby-core artifact endpoints (createGame -> /artifacts -> R2 PUTs -> /builds -> PATCH validating -> published)", async () => {
     const dir = await makeValidProject();
     process.env.JUMBY_TOKEN = "pub-token-abc";
 
     const trace: string[] = [];
-    let pollCalls = 0;
 
     const mockFetch: FetchLike = async (input, init) => {
       const url = String(input);
       const method = init?.method ?? "GET";
       trace.push(`${method} ${url}`);
 
-      if (url === "https://api.test.jumby.gg/v1/games/publishable-game/builds") {
-        expect(
-          (init?.headers as Record<string, string>)?.Authorization
-        ).toBe("Bearer pub-token-abc");
-        return jsonResponse({
-          buildId: "bld_123",
-          gameId: "gam_456",
-          version: "1.0.0",
-          status: "uploading",
-          uploadUrl: "https://r2.signed.example/jumby-game-uploads/bld_123.zip?sig=xyz",
-          uploadMethod: "PUT",
-          uploadHeaders: { "x-amz-meta-build": "bld_123" },
-        });
+      if (url === "https://api.test.jumby.gg/v1/games" && method === "POST") {
+        expect((init?.headers as Record<string, string>)?.Authorization).toBe(
+          "Bearer pub-token-abc"
+        );
+        return jsonResponse(
+          { id: GAME_UUID, name: "Publishable Game", slug: "publishable-game" },
+          201
+        );
       }
 
-      if (url.startsWith("https://r2.signed.example/")) {
+      if (
+        url === `https://api.test.jumby.gg/v1/games/${GAME_UUID}/artifacts` &&
+        method === "POST"
+      ) {
+        const body = JSON.parse(String(init?.body)) as { files: string[] };
+        expect(body.files).toEqual(["assets/main.js", "index.html"]);
+        return jsonResponse(
+          {
+            buildId: BUILD_UUID,
+            uploads: [
+              {
+                path: "assets/main.js",
+                url: `https://r2.signed.example/artifacts/${GAME_UUID}/${BUILD_UUID}/assets/main.js?sig=1`,
+              },
+              {
+                path: "index.html",
+                url: `https://r2.signed.example/artifacts/${GAME_UUID}/${BUILD_UUID}/index.html?sig=2`,
+              },
+            ],
+            headers: { "If-None-Match": "*" },
+          },
+          201
+        );
+      }
+
+      if (url.startsWith("https://r2.signed.example/artifacts/")) {
         const headers = init?.headers as Record<string, string>;
-        // Must NOT send Jumby Bearer token to presigned R2 URL
         expect(headers?.Authorization).toBeUndefined();
-        expect(headers?.["Content-Type"]).toBe("application/zip");
-        expect(headers?.["x-amz-meta-build"]).toBe("bld_123");
+        expect(headers?.["If-None-Match"]).toBe("*");
+        if (url.includes("index.html")) {
+          expect(headers?.["Content-Type"]).toBe("text/html; charset=utf-8");
+        } else {
+          expect(headers?.["Content-Type"]).toBe(
+            "text/javascript; charset=utf-8"
+          );
+        }
         return new Response(null, { status: 200 });
       }
 
       if (
-        url ===
-        "https://api.test.jumby.gg/v1/games/publishable-game/builds/bld_123/complete"
+        url === `https://api.test.jumby.gg/v1/games/${GAME_UUID}/builds` &&
+        method === "POST"
       ) {
-        return jsonResponse({
-          buildId: "bld_123",
-          gameId: "gam_456",
-          version: "1.0.0",
-          status: "validating",
-        });
+        expect(JSON.parse(String(init?.body))).toEqual({ buildId: BUILD_UUID });
+        return jsonResponse(
+          { id: BUILD_UUID, gameId: GAME_UUID, status: "uploaded" },
+          201
+        );
       }
 
       if (
-        url ===
-        "https://api.test.jumby.gg/v1/games/publishable-game/builds/bld_123"
+        url === `https://api.test.jumby.gg/v1/builds/${BUILD_UUID}` &&
+        method === "PATCH"
       ) {
-        pollCalls += 1;
+        const body = JSON.parse(String(init?.body)) as { status: string };
         return jsonResponse({
-          buildId: "bld_123",
-          gameId: "gam_456",
-          version: "1.0.0",
-          status: "published",
-          releaseId: "rel_789",
-          playUrl: "https://jumby.gg/games/publishable-game",
+          id: BUILD_UUID,
+          gameId: GAME_UUID,
+          status: body.status,
         });
       }
 
@@ -144,22 +167,93 @@ describe("jumby publish", () => {
       apiUrl: "https://api.test.jumby.gg",
       skipBuild: true,
       fetchFn: mockFetch,
-      sleepFn: async () => undefined,
-      pollIntervalMs: 1,
     });
 
     expect(res.dryRun).toBe(false);
-    expect(res.buildId).toBe("bld_123");
+    expect(res.uploadMode).toBe("artifacts");
+    expect(res.gameId).toBe(GAME_UUID);
+    expect(res.buildId).toBe(BUILD_UUID);
     expect(res.status).toBe("published");
-    expect(res.releaseId).toBe("rel_789");
     expect(res.playUrl).toBe("https://jumby.gg/games/publishable-game");
-    expect(pollCalls).toBe(1);
+
+    // gameId persisted to jumby.config.json
+    const savedConfig = JSON.parse(
+      await readFile(path.join(dir, "jumby.config.json"), "utf8")
+    ) as { gameId?: string };
+    expect(savedConfig.gameId).toBe(GAME_UUID);
+
     expect(trace).toEqual([
-      "POST https://api.test.jumby.gg/v1/games/publishable-game/builds",
-      "PUT https://r2.signed.example/jumby-game-uploads/bld_123.zip?sig=xyz",
-      "POST https://api.test.jumby.gg/v1/games/publishable-game/builds/bld_123/complete",
-      "GET https://api.test.jumby.gg/v1/games/publishable-game/builds/bld_123",
+      "POST https://api.test.jumby.gg/v1/games",
+      `POST https://api.test.jumby.gg/v1/games/${GAME_UUID}/artifacts`,
+      `PUT https://r2.signed.example/artifacts/${GAME_UUID}/${BUILD_UUID}/assets/main.js?sig=1`,
+      `PUT https://r2.signed.example/artifacts/${GAME_UUID}/${BUILD_UUID}/index.html?sig=2`,
+      `POST https://api.test.jumby.gg/v1/games/${GAME_UUID}/builds`,
+      `PATCH https://api.test.jumby.gg/v1/builds/${BUILD_UUID}`,
+      `PATCH https://api.test.jumby.gg/v1/builds/${BUILD_UUID}`,
     ]);
+  });
+
+  it("falls back to /uploads ZIP flow when /artifacts returns 503 and respects --draft", async () => {
+    const dir = await makeValidProject();
+    process.env.JUMBY_TOKEN = "pub-token-abc";
+
+    // Pre-populate gameId so createGame is skipped
+    const cfgPath = path.join(dir, "jumby.config.json");
+    const cfg = JSON.parse(await readFile(cfgPath, "utf8")) as Record<string, unknown>;
+    cfg.gameId = GAME_UUID;
+    await writeFile(cfgPath, JSON.stringify(cfg, null, 2));
+
+    const mockFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith(`/v1/games/${GAME_UUID}/artifacts`)) {
+        return jsonResponse({ error: "Artifact uploads unavailable" }, 503);
+      }
+      if (url.endsWith(`/v1/games/${GAME_UUID}/uploads`)) {
+        return jsonResponse(
+          {
+            buildId: BUILD_UUID,
+            uploadUrl: `https://r2.signed.example/games/${GAME_UUID}/builds/${BUILD_UUID}.zip`,
+            headers: { "If-None-Match": "*" },
+          },
+          201
+        );
+      }
+      if (url.startsWith("https://r2.signed.example/games/")) {
+        expect((init?.headers as Record<string, string>)?.["Content-Type"]).toBe(
+          "application/zip"
+        );
+        return new Response(null, { status: 200 });
+      }
+      if (url.endsWith(`/v1/games/${GAME_UUID}/builds`)) {
+        return jsonResponse(
+          { id: BUILD_UUID, gameId: GAME_UUID, status: "uploaded" },
+          201
+        );
+      }
+      if (url.endsWith(`/v1/builds/${BUILD_UUID}`) && method === "PATCH") {
+        const body = JSON.parse(String(init?.body)) as { status: string };
+        return jsonResponse({
+          id: BUILD_UUID,
+          gameId: GAME_UUID,
+          status: body.status,
+        });
+      }
+      return jsonResponse({ error: "Unexpected URL" }, 404);
+    };
+
+    const res = await runPublish({
+      cwd: dir,
+      apiUrl: "https://api.test.jumby.gg",
+      skipBuild: true,
+      draft: true,
+      fetchFn: mockFetch,
+    });
+
+    expect(res.uploadMode).toBe("archive");
+    expect(res.status).toBe("validating");
+    expect(res.playUrl).toBeUndefined();
   });
 
   it("aborts publish if local validation fails", async () => {
@@ -173,15 +267,15 @@ describe("jumby publish", () => {
     });
     process.env.JUMBY_TOKEN = "pub-token-abc";
 
-    await expect(
-      runPublish({ cwd: dir, skipBuild: true })
-    ).rejects.toThrow("Publish aborted: validation failed");
+    await expect(runPublish({ cwd: dir, skipBuild: true })).rejects.toThrow(
+      "Publish aborted: validation failed"
+    );
   });
 
   it("requires authentication when not in --dry-run mode", async () => {
     const dir = await makeValidProject();
-    await expect(
-      runPublish({ cwd: dir, skipBuild: true })
-    ).rejects.toThrow("Authentication required to publish");
+    await expect(runPublish({ cwd: dir, skipBuild: true })).rejects.toThrow(
+      "Authentication required to publish"
+    );
   });
 });

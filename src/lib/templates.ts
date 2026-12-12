@@ -91,9 +91,18 @@ export default defineConfig({
 </html>
 `;
 
-  const mainTs = `import { Jumby } from "${SDK_PACKAGE_NAME}";
+  const mainTs = `import { jumby } from "${SDK_PACKAGE_NAME}";
 
-const jumby = new Jumby();
+function resolveShellOrigin(): string | undefined {
+  if (import.meta.env.DEV && typeof document !== "undefined" && document.referrer) {
+    try {
+      return new URL(document.referrer).origin;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
 
 async function bootstrap(): Promise<void> {
   const root = document.getElementById("app");
@@ -101,24 +110,54 @@ async function bootstrap(): Promise<void> {
     throw new Error("Missing #app mount element");
   }
 
-  await jumby.initialize({
+  let paused = false;
+  let muted = false;
+  let started = false;
+
+  const session = await jumby.initialize({
     gameId: "${slug}",
+    shellOrigin: resolveShellOrigin(),
   });
 
-  jumby.lifecycle.ready();
+  const render = (): void => {
+    root.innerHTML = \`
+      <main style="font-family: system-ui, sans-serif; padding: 2rem; text-align: center;">
+        <h1>${escapeJsTemplate(name)}</h1>
+        <p>Jumby SDK v1 connected (\${jumby.mode ?? "standalone"} &middot; session \${session.sessionId}).</p>
+        <p>State: \${started ? (paused ? "Paused" : "Running") : "Ready"} &middot; Audio: \${muted ? "Muted" : "Unmuted"}</p>
+        <button id="start-btn" type="button">\${started ? "Running" : "Start Game"}</button>
+      </main>
+    \`;
 
-  root.innerHTML = \`
-    <main style="font-family: system-ui, sans-serif; padding: 2rem; text-align: center;">
-      <h1>${escapeJsTemplate(name)}</h1>
-      <p>Jumby SDK initialized. Build your game with any rendering stack you prefer.</p>
-      <button id="start-btn" type="button">Start Game</button>
-    </main>
-  \`;
+    const startBtn = document.getElementById("start-btn") as HTMLButtonElement | null;
+    if (startBtn) {
+      startBtn.disabled = started;
+      startBtn.addEventListener("click", () => {
+        if (started) return;
+        started = true;
+        jumby.start();
+        render();
+      });
+    }
+  };
 
-  const startBtn = document.getElementById("start-btn");
-  startBtn?.addEventListener("click", () => {
-    jumby.lifecycle.start();
+  jumby.on("game.pause", () => {
+    paused = true;
+    render();
   });
+
+  jumby.on("game.resume", () => {
+    paused = false;
+    render();
+  });
+
+  jumby.on("game.audioMute", ({ muted: nextMuted }) => {
+    muted = nextMuted;
+    render();
+  });
+
+  jumby.ready();
+  render();
 }
 
 void bootstrap();

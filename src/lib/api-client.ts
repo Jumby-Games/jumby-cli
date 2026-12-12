@@ -1,6 +1,5 @@
 import type { AuthUser } from "./auth.js";
 import { normalizeApiUrl } from "./auth.js";
-import type { JumbyConfig } from "./config.js";
 
 export type FetchLike = typeof fetch;
 
@@ -37,44 +36,29 @@ export interface DeviceAuthPollResponse {
   user?: AuthUser;
 }
 
-export interface CreateBuildUploadRequest {
+export interface GameRecord {
+  id: string;
+  creatorId?: string;
   name: string;
   slug: string;
-  gameId?: string;
-  version?: string;
-  checksumSha256: string;
-  sizeBytes: number;
-  uncompressedBytes: number;
-  fileCount: number;
-  config: JumbyConfig;
+  createdAt?: string;
 }
 
-export interface CreateBuildUploadResponse {
+export interface ArtifactUploadTarget {
+  path: string;
+  url: string;
+}
+
+export interface RequestArtifactUploadsResponse {
   buildId: string;
-  gameId: string;
-  version: string;
-  status: "uploading" | "uploaded" | "validating" | "published" | "failed";
-  uploadUrl: string;
-  uploadMethod?: "PUT" | "POST";
-  uploadHeaders?: Record<string, string>;
-  r2Key?: string;
+  uploads: ArtifactUploadTarget[];
+  headers?: Record<string, string>;
 }
 
-export interface CompleteBuildUploadRequest {
-  checksumSha256: string;
-  sizeBytes: number;
-  fileCount: number;
-  publish: boolean;
-  validationReport: {
-    valid: boolean;
-    errorCount: number;
-    warningCount: number;
-    issues: Array<{
-      code: string;
-      severity: "error" | "warning";
-      message: string;
-    }>;
-  };
+export interface RequestZipUploadResponse {
+  buildId: string;
+  uploadUrl: string;
+  headers?: Record<string, string>;
 }
 
 export type BuildState =
@@ -84,21 +68,53 @@ export type BuildState =
   | "published"
   | "failed";
 
-export interface BuildStatusResponse {
-  buildId: string;
-  gameId?: string;
-  version?: string;
+export interface BuildRecord {
+  id: string;
+  gameId: string;
+  objectKey?: string;
   status: BuildState;
+  version?: string;
   releaseId?: string;
   playUrl?: string;
   dashboardUrl?: string;
-  errors?: string[];
+  createdAt?: string;
 }
 
 export interface JumbyApiClientOptions {
   apiUrl: string;
   token?: string;
   fetchFn?: FetchLike;
+}
+
+const CONTENT_TYPES: Record<string, string> = {
+  html: "text/html; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  mjs: "text/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  json: "application/json",
+  wasm: "application/wasm",
+  svg: "image/svg+xml",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  ico: "image/x-icon",
+  avif: "image/avif",
+  mp3: "audio/mpeg",
+  ogg: "audio/ogg",
+  wav: "audio/wav",
+  mp4: "video/mp4",
+  webm: "video/webm",
+  woff: "font/woff",
+  woff2: "font/woff2",
+  txt: "text/plain; charset=utf-8",
+  zip: "application/zip",
+};
+
+export function contentTypeForPath(relativePath: string): string {
+  const ext = relativePath.split(".").at(-1)?.toLowerCase() ?? "";
+  return CONTENT_TYPES[ext] ?? "application/octet-stream";
 }
 
 export class JumbyApiClient {
@@ -202,26 +218,39 @@ export class JumbyApiClient {
     await this.requestJson<unknown>("POST", "/v1/auth/cli/logout", {});
   }
 
-  async createBuildUpload(
-    slug: string,
-    payload: CreateBuildUploadRequest
-  ): Promise<CreateBuildUploadResponse> {
-    return this.requestJson<CreateBuildUploadResponse>(
+  async createGame(input: { name: string; slug: string }): Promise<GameRecord> {
+    return this.requestJson<GameRecord>("POST", "/v1/games", input);
+  }
+
+  async requestArtifactUploads(
+    gameId: string,
+    files: string[]
+  ): Promise<RequestArtifactUploadsResponse> {
+    return this.requestJson<RequestArtifactUploadsResponse>(
       "POST",
-      `/v1/games/${encodeURIComponent(slug)}/builds`,
-      payload
+      `/v1/games/${encodeURIComponent(gameId)}/artifacts`,
+      { files }
     );
   }
 
-  async uploadArtifactToR2(
+  async requestZipUpload(gameId: string): Promise<RequestZipUploadResponse> {
+    return this.requestJson<RequestZipUploadResponse>(
+      "POST",
+      `/v1/games/${encodeURIComponent(gameId)}/uploads`,
+      {}
+    );
+  }
+
+  async uploadToSignedUrl(
     uploadUrl: string,
-    artifact: Buffer,
+    body: Buffer,
+    contentType: string,
     uploadHeaders?: Record<string, string>,
     method: "PUT" | "POST" = "PUT"
   ): Promise<void> {
     const headers: Record<string, string> = {
-      "Content-Type": "application/zip",
-      "Content-Length": String(artifact.byteLength),
+      "Content-Type": contentType,
+      "Content-Length": String(body.byteLength),
       ...uploadHeaders,
     };
 
@@ -230,11 +259,11 @@ export class JumbyApiClient {
       response = await this.fetchFn(uploadUrl, {
         method,
         headers,
-        body: artifact,
+        body,
       });
     } catch (err) {
       throw new JumbyApiError(
-        `Failed to upload build archive to R2: ${(err as Error).message}`,
+        `Failed to upload to R2: ${(err as Error).message}`,
         0,
         "R2_UPLOAD_NETWORK_ERROR"
       );
@@ -250,25 +279,29 @@ export class JumbyApiClient {
     }
   }
 
-  async completeBuildUpload(
-    slug: string,
-    buildId: string,
-    payload: CompleteBuildUploadRequest
-  ): Promise<BuildStatusResponse> {
-    return this.requestJson<BuildStatusResponse>(
+  async registerBuild(gameId: string, buildId: string): Promise<BuildRecord> {
+    return this.requestJson<BuildRecord>(
       "POST",
-      `/v1/games/${encodeURIComponent(slug)}/builds/${encodeURIComponent(buildId)}/complete`,
-      payload
+      `/v1/games/${encodeURIComponent(gameId)}/builds`,
+      { buildId }
     );
   }
 
-  async getBuildStatus(
-    slug: string,
-    buildId: string
-  ): Promise<BuildStatusResponse> {
-    return this.requestJson<BuildStatusResponse>(
+  async getBuild(buildId: string): Promise<BuildRecord> {
+    return this.requestJson<BuildRecord>(
       "GET",
-      `/v1/games/${encodeURIComponent(slug)}/builds/${encodeURIComponent(buildId)}`
+      `/v1/builds/${encodeURIComponent(buildId)}`
+    );
+  }
+
+  async advanceBuild(
+    buildId: string,
+    status: "validating" | "published"
+  ): Promise<BuildRecord> {
+    return this.requestJson<BuildRecord>(
+      "PATCH",
+      `/v1/builds/${encodeURIComponent(buildId)}`,
+      { status }
     );
   }
 }

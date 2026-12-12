@@ -31,9 +31,15 @@ describe("config", () => {
     expect(slugify("!")).toBe("jumby-game");
   });
 
-  it("writes and loads a valid jumby.config.json", async () => {
+  it("writes and loads a valid jumby.config.json with v1 SDK and optional leaderboards", async () => {
     const dir = await makeTempDir();
-    const cfg = createDefaultConfig({ name: "Star Hopper" });
+    const cfg = createDefaultConfig({
+      name: "Star Hopper",
+      leaderboards: [
+        { id: "high_scores", name: "High Scores", sort: "desc", period: "all_time" },
+        { id: "speedrun", name: "Fastest Run", sort: "asc", period: "weekly" },
+      ],
+    });
     await writeConfig(dir, cfg);
 
     const loaded = await loadConfig(dir);
@@ -47,13 +53,41 @@ describe("config", () => {
       entry: "dist/index.html",
       sdk: {
         package: "@jumby/game-sdk",
-        version: "^0.1.0",
+        version: "^1.0.0",
       },
       build: {
         command: "npm run build",
         output: "dist",
       },
+      leaderboards: [
+        { id: "high_scores", name: "High Scores", sort: "desc", period: "all_time" },
+        { id: "speedrun", name: "Fastest Run", sort: "asc", period: "weekly" },
+      ],
     });
+  });
+
+  it("rejects duplicate leaderboard ids", async () => {
+    const dir = await makeTempDir();
+    await writeFile(
+      path.join(dir, "jumby.config.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        name: "Dupe Game",
+        slug: "dupe-game",
+        engine: "custom",
+        entry: "dist/index.html",
+        sdk: { package: "@jumby/game-sdk", version: "^1.0.0" },
+        build: { command: "npm run build", output: "dist" },
+        leaderboards: [
+          { id: "scores", name: "Scores 1" },
+          { id: "scores", name: "Scores 2" },
+        ],
+      })
+    );
+
+    const loaded = await loadConfig(dir);
+    expect(loaded.config).toBeUndefined();
+    expect(loaded.errors.join("\n")).toContain('Duplicate leaderboard id "scores"');
   });
 
   it("reports missing config file clearly", async () => {

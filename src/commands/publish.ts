@@ -1,14 +1,20 @@
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import pc from "picocolors";
 import {
+  contentTypeForPath,
   JumbyApiClient,
+  JumbyApiError,
   type BuildState,
   type FetchLike,
 } from "../lib/api-client.js";
 import { resolveAuth } from "../lib/auth.js";
-import { loadConfig } from "../lib/config.js";
-import { DEFAULT_PLAY_BASE_URL } from "../lib/constants.js";
-import { createZipArchive } from "../lib/files.js";
+import { loadConfig, writeConfig } from "../lib/config.js";
+import {
+  DEFAULT_PLAY_BASE_URL,
+  MAX_ARTIFACT_FILE_COUNT,
+} from "../lib/constants.js";
+import { collectDirectoryFiles, createZipArchive } from "../lib/files.js";
 import {
   CliError,
   formatBytes,
@@ -26,14 +32,11 @@ export interface PublishOptions {
   skipBuild?: boolean;
   dryRun?: boolean;
   draft?: boolean;
+  archive?: boolean;
   strict?: boolean;
-  wait?: boolean;
-  pollIntervalMs?: number;
-  pollTimeoutMs?: number;
   json?: boolean;
   fetchFn?: FetchLike;
   commandRunner?: BuildOptions["commandRunner"];
-  sleepFn?: (ms: number) => Promise<void>;
 }
 
 export interface PublishResult {
@@ -45,6 +48,7 @@ export interface PublishResult {
   uncompressedBytes: number;
   fileCount: number;
   validation: ValidationReport;
+  uploadMode?: "artifacts" | "archive";
   buildId?: string;
   gameId?: string;
   version?: string;
@@ -53,9 +57,6 @@ export interface PublishResult {
   playUrl?: string;
   dashboardUrl?: string;
 }
-
-const defaultSleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function runPublish(
   options: PublishOptions = {}
@@ -67,7 +68,7 @@ export async function runPublish(
       `Invalid or missing jumby.config.json:\n  - ${loaded.errors.join("\n  - ")}`
     );
   }
-  const config = loaded.config;
+  let config = loaded.config;
 
   const auth = options.dryRun
     ? null
@@ -111,11 +112,12 @@ export async function runPublish(
     );
   }
 
-  // Step 3: Package build output into deterministic ZIP
+  // Step 3: Collect output files & deterministic archive metadata
   const outputDir = path.resolve(projectDir, config.build.output);
   if (!options.json) {
-    logInfo(`Packaging ${config.build.output} into upload archive...`);
+    logInfo(`Packaging ${config.build.output} for upload...`);
   }
+  const collected = await collectDirectoryFiles(outputDir);
   const artifact = await createZipArchive(outputDir);
 
   if (options.dryRun) {
@@ -140,99 +142,135 @@ export async function runPublish(
     return dryResult;
   }
 
-  // Step 4: Signed R2 upload flow via Jumby API
+  // Step 4: Ensure game exists in jumby-core API
   const client = new JumbyApiClient({
     apiUrl: auth!.apiUrl,
     token: auth!.token,
     fetchFn: options.fetchFn,
   });
 
-  if (!options.json) {
-    logInfo(`Requesting signed R2 upload URL for "${config.slug}"...`);
+  let gameId = config.gameId;
+  if (!gameId) {
+    if (!options.json) {
+      logInfo(`Creating game record "${config.slug}" on Jumby...`);
+    }
+    const created = await client.createGame({
+      name: config.name,
+      slug: config.slug,
+    });
+    gameId = created.id;
+    config = { ...config, gameId };
+    await writeConfig(projectDir, config);
   }
 
-  const uploadInit = await client.createBuildUpload(config.slug, {
-    name: config.name,
-    slug: config.slug,
-    gameId: config.gameId,
-    version: options.version,
-    checksumSha256: artifact.checksumSha256,
-    sizeBytes: artifact.compressedBytes,
-    uncompressedBytes: artifact.uncompressedBytes,
-    fileCount: artifact.fileCount,
-    config,
-  });
+  // Step 5: Upload directly to R2 via jumby-core signed URL endpoints
+  // Prefer per-file artifact uploads (POST /v1/games/:gameId/artifacts),
+  // falling back to ZIP upload (POST /v1/games/:gameId/uploads) if --archive,
+  // > 250 files, or API returns 503.
+  const fileMap = new Map(
+    collected.files.map((f) => [f.relativePath, f.absolutePath])
+  );
+  const canUseArtifacts =
+    !options.archive &&
+    collected.files.length <= MAX_ARTIFACT_FILE_COUNT &&
+    fileMap.has("index.html");
 
-  if (!options.json) {
-    logInfo(
-      `Uploading archive (${formatBytes(artifact.compressedBytes)}) directly to R2...`
+  let buildId: string;
+  let uploadMode: "artifacts" | "archive" = "artifacts";
+
+  if (canUseArtifacts) {
+    try {
+      if (!options.json) {
+        logInfo(
+          `Requesting signed R2 artifact URLs for ${collected.files.length} file(s)...`
+        );
+      }
+      const signed = await client.requestArtifactUploads(
+        gameId,
+        collected.files.map((f) => f.relativePath)
+      );
+      buildId = signed.buildId;
+
+      if (!options.json) {
+        logInfo(
+          `Uploading ${signed.uploads.length} artifact file(s) (${formatBytes(artifact.uncompressedBytes)}) directly to R2...`
+        );
+      }
+      for (const target of signed.uploads) {
+        const absPath = fileMap.get(target.path);
+        if (!absPath) {
+          throw new CliError(
+            `API requested upload for unknown file "${target.path}".`
+          );
+        }
+        const bytes = await readFile(absPath);
+        await client.uploadToSignedUrl(
+          target.url,
+          bytes,
+          contentTypeForPath(target.path),
+          signed.headers
+        );
+      }
+    } catch (err) {
+      if (err instanceof JumbyApiError && err.status === 503) {
+        uploadMode = "archive";
+        const zipSigned = await client.requestZipUpload(gameId);
+        buildId = zipSigned.buildId;
+        if (!options.json) {
+          logInfo(
+            `Artifact uploads unavailable; uploading archive (${formatBytes(artifact.compressedBytes)}) to R2...`
+          );
+        }
+        await client.uploadToSignedUrl(
+          zipSigned.uploadUrl,
+          artifact.buffer,
+          "application/zip",
+          zipSigned.headers
+        );
+      } else {
+        throw err;
+      }
+    }
+  } else {
+    uploadMode = "archive";
+    if (!options.json) {
+      logInfo(`Requesting signed R2 archive upload URL for "${config.slug}"...`);
+    }
+    const zipSigned = await client.requestZipUpload(gameId);
+    buildId = zipSigned.buildId;
+    if (!options.json) {
+      logInfo(
+        `Uploading archive (${formatBytes(artifact.compressedBytes)}) directly to R2...`
+      );
+    }
+    await client.uploadToSignedUrl(
+      zipSigned.uploadUrl,
+      artifact.buffer,
+      "application/zip",
+      zipSigned.headers
     );
   }
 
-  await client.uploadArtifactToR2(
-    uploadInit.uploadUrl,
-    artifact.buffer,
-    uploadInit.uploadHeaders,
-    uploadInit.uploadMethod ?? "PUT"
-  );
-
+  // Step 6: Register build & advance build states (uploaded -> validating -> published)
   if (!options.json) {
-    logInfo("Finalizing build and creating release...");
+    logInfo("Registering build and updating release state...");
   }
 
-  let buildStatus = await client.completeBuildUpload(
-    config.slug,
-    uploadInit.buildId,
-    {
-      checksumSha256: artifact.checksumSha256,
-      sizeBytes: artifact.compressedBytes,
-      fileCount: artifact.fileCount,
-      publish: !options.draft,
-      validationReport: {
-        valid: validation.valid,
-        errorCount: validation.errorCount,
-        warningCount: validation.warningCount,
-        issues: validation.issues.map((i) => ({
-          code: i.code,
-          severity: i.severity,
-          message: i.message,
-        })),
-      },
-    }
-  );
-
-  const shouldWait = options.wait !== false;
-  if (
-    shouldWait &&
-    (buildStatus.status === "uploaded" || buildStatus.status === "validating")
-  ) {
-    const sleep = options.sleepFn ?? defaultSleep;
-    const pollInterval = options.pollIntervalMs ?? 2000;
-    const pollTimeout = options.pollTimeoutMs ?? 120000;
-    const deadline = Date.now() + pollTimeout;
-
-    while (
-      Date.now() < deadline &&
-      (buildStatus.status === "uploaded" || buildStatus.status === "validating")
-    ) {
-      await sleep(pollInterval);
-      buildStatus = await client.getBuildStatus(
-        config.slug,
-        uploadInit.buildId
-      );
-    }
+  let buildRecord = await client.registerBuild(gameId, buildId);
+  if (buildRecord.status === "uploaded") {
+    buildRecord = await client.advanceBuild(buildId, "validating");
+  }
+  if (!options.draft && buildRecord.status === "validating") {
+    buildRecord = await client.advanceBuild(buildId, "published");
   }
 
-  if (buildStatus.status === "failed") {
-    const reasons = buildStatus.errors?.length
-      ? `\n  - ${buildStatus.errors.join("\n  - ")}`
-      : "";
-    throw new CliError(`Build ${uploadInit.buildId} failed processing.${reasons}`);
+  if (buildRecord.status === "failed") {
+    throw new CliError(`Build ${buildId} failed processing.`);
   }
 
   const playUrl =
-    buildStatus.playUrl ??
-    (buildStatus.status === "published"
+    buildRecord.playUrl ??
+    (buildRecord.status === "published"
       ? `${DEFAULT_PLAY_BASE_URL}/${config.slug}`
       : undefined);
 
@@ -245,20 +283,21 @@ export async function runPublish(
     uncompressedBytes: artifact.uncompressedBytes,
     fileCount: artifact.fileCount,
     validation,
-    buildId: buildStatus.buildId || uploadInit.buildId,
-    gameId: buildStatus.gameId || uploadInit.gameId,
-    version: buildStatus.version || uploadInit.version,
-    status: buildStatus.status,
-    releaseId: buildStatus.releaseId,
+    uploadMode,
+    buildId: buildRecord.id || buildId,
+    gameId: buildRecord.gameId || gameId,
+    version: options.version ?? buildRecord.version,
+    status: buildRecord.status,
+    releaseId: buildRecord.releaseId,
     playUrl,
-    dashboardUrl: buildStatus.dashboardUrl,
+    dashboardUrl: buildRecord.dashboardUrl,
   };
 
   if (options.json) {
     printJson(result);
   } else {
     logSuccess(
-      `Build ${pc.bold(result.buildId ?? "")} (${result.version ?? "latest"}) status: ${pc.bold(result.status ?? "uploaded")}`
+      `Build ${pc.bold(result.buildId ?? "")} (${uploadMode}) status: ${pc.bold(result.status ?? "uploaded")}`
     );
     if (result.playUrl) {
       logSuccess(`Play URL: ${pc.underline(result.playUrl)}`);
