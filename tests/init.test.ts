@@ -1,0 +1,138 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { runInit, type PackageManager } from "../src/commands/init.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "jumby-cli-init-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe("jumby init", () => {
+  it("scaffolds a minimal Vite + TypeScript project with @jumby/game-sdk and no canvas or rendering library", async () => {
+    const parentDir = await makeTempDir();
+    const installCalls: Array<{ pm: PackageManager; args: string[] }> = [];
+
+    const result = await runInit({
+      cwd: parentDir,
+      targetDir: "my-space-game",
+      name: "My Space Game",
+      yes: true,
+      installRunner: async (pm, args) => {
+        installCalls.push({ pm, args });
+        return { ok: true };
+      },
+    });
+
+    expect(result.mode).toBe("scaffold");
+    expect(result.template).toBe("minimal");
+    expect(result.config.slug).toBe("my-space-game");
+    expect(result.config.engine).toBe("custom");
+    expect(result.sdkInstalled).toBe(true);
+    expect(installCalls).toEqual([{ pm: "npm", args: ["install"] }]);
+
+    const projectDir = path.join(parentDir, "my-space-game");
+    const indexHtml = await readFile(path.join(projectDir, "index.html"), "utf8");
+    const mainTs = await readFile(path.join(projectDir, "src/main.ts"), "utf8");
+    const pkg = JSON.parse(
+      await readFile(path.join(projectDir, "package.json"), "utf8")
+    ) as { dependencies: Record<string, string>; devDependencies: Record<string, string> };
+    const viteConfig = await readFile(
+      path.join(projectDir, "vite.config.ts"),
+      "utf8"
+    );
+
+    // No <canvas> or rendering library assumed in default minimal template
+    expect(indexHtml).not.toContain("<canvas");
+    expect(indexHtml).toContain('<div id="app"></div>');
+    expect(mainTs).toContain('@jumby/game-sdk');
+    expect(mainTs).toContain("jumby.initialize");
+    expect(mainTs).toContain("jumby.lifecycle.ready()");
+    expect(viteConfig).toContain('base: "./"');
+    expect(Object.keys(pkg.dependencies)).toEqual(["@jumby/game-sdk"]);
+    expect(pkg.devDependencies).toHaveProperty("vite");
+    expect(pkg.devDependencies).toHaveProperty("typescript");
+  });
+
+  it("in an existing project with package.json, only adds jumby.config.json and installs SDK without touching game code", async () => {
+    const projectDir = await makeTempDir();
+    await mkdir(path.join(projectDir, "src"), { recursive: true });
+    const originalMain = "// existing custom game code\nconsole.log('keep me');\n";
+    const originalHtml = "<!doctype html><html><body><canvas id='c'></canvas></body></html>\n";
+
+    await writeFile(
+      path.join(projectDir, "package.json"),
+      JSON.stringify({
+        name: "existing-phaser-game",
+        scripts: { build: "vite build" },
+        dependencies: { phaser: "^3.87.0" },
+      })
+    );
+    await writeFile(path.join(projectDir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    await writeFile(path.join(projectDir, "index.html"), originalHtml);
+    await writeFile(path.join(projectDir, "src/main.ts"), originalMain);
+
+    const installCalls: Array<{ pm: PackageManager; args: string[] }> = [];
+    const result = await runInit({
+      cwd: projectDir,
+      yes: true,
+      installRunner: async (pm, args) => {
+        installCalls.push({ pm, args });
+        return { ok: true };
+      },
+    });
+
+    expect(result.mode).toBe("existing");
+    expect(result.filesCreated).toEqual(["jumby.config.json"]);
+    expect(result.packageManager).toBe("pnpm");
+    expect(result.config.engine).toBe("phaser");
+    expect(installCalls).toEqual([
+      { pm: "pnpm", args: ["add", "@jumby/game-sdk"] },
+    ]);
+
+    // Existing game files are completely untouched
+    expect(await readFile(path.join(projectDir, "src/main.ts"), "utf8")).toBe(
+      originalMain
+    );
+    expect(await readFile(path.join(projectDir, "index.html"), "utf8")).toBe(
+      originalHtml
+    );
+  });
+
+  it("supports --template phaser and rejects unknown templates", async () => {
+    const parentDir = await makeTempDir();
+    const res = await runInit({
+      cwd: parentDir,
+      targetDir: "phaser-demo",
+      template: "phaser",
+      yes: true,
+      skipInstall: true,
+    });
+    expect(res.config.engine).toBe("phaser");
+    const pkg = JSON.parse(
+      await readFile(path.join(parentDir, "phaser-demo/package.json"), "utf8")
+    ) as { dependencies: Record<string, string> };
+    expect(pkg.dependencies).toHaveProperty("phaser");
+
+    await expect(
+      runInit({
+        cwd: parentDir,
+        targetDir: "bad-tpl",
+        template: "unity",
+        yes: true,
+        skipInstall: true,
+      })
+    ).rejects.toThrow('Unknown template "unity"');
+  });
+});

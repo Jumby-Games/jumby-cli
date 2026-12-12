@@ -1,0 +1,183 @@
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { z } from "zod";
+import {
+  CONFIG_FILENAME,
+  DEFAULT_SDK_VERSION,
+  SDK_PACKAGE_NAME,
+} from "./constants.js";
+
+const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export const jumbyConfigSchema = z.object({
+  schemaVersion: z.literal(1),
+  name: z
+    .string()
+    .trim()
+    .min(1, "Game name must not be empty")
+    .max(100, "Game name must be 100 characters or fewer"),
+  slug: z
+    .string()
+    .trim()
+    .min(2, "Game slug must be at least 2 characters")
+    .max(64, "Game slug must be 64 characters or fewer")
+    .regex(
+      SLUG_REGEX,
+      "Game slug must be lowercase kebab-case (letters, numbers, and hyphens)"
+    ),
+  gameId: z.string().trim().min(1).optional(),
+  description: z.string().trim().max(500).optional(),
+  engine: z.string().trim().min(1).default("custom"),
+  entry: z
+    .string()
+    .trim()
+    .min(1, "Entry point must not be empty")
+    .default("dist/index.html"),
+  sdk: z.object({
+    package: z.literal(SDK_PACKAGE_NAME, {
+      errorMap: () => ({
+        message: `SDK package must be "${SDK_PACKAGE_NAME}"`,
+      }),
+    }),
+    version: z.string().trim().min(1, "SDK version range must not be empty"),
+  }),
+  build: z.object({
+    command: z.string().trim().min(1, "Build command must not be empty"),
+    output: z.string().trim().min(1, "Build output directory must not be empty"),
+  }),
+  assets: z
+    .object({
+      cover: z.string().trim().min(1).optional(),
+      screenshots: z.array(z.string().trim().min(1)).max(10).optional(),
+    })
+    .optional(),
+  runtime: z
+    .object({
+      orientation: z.enum(["any", "landscape", "portrait"]).optional(),
+      mobile: z.boolean().optional(),
+      maxBundleSizeMb: z.number().positive().max(100).optional(),
+    })
+    .optional(),
+});
+
+export type JumbyConfig = z.infer<typeof jumbyConfigSchema>;
+
+export function slugify(input: string): string {
+  const normalized = input
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (normalized.length >= 2) {
+    return normalized.slice(0, 64).replace(/-+$/, "");
+  }
+  return "jumby-game";
+}
+
+export function createDefaultConfig(params: {
+  name: string;
+  slug?: string;
+  engine?: string;
+  buildCommand?: string;
+  buildOutput?: string;
+  entry?: string;
+  sdkVersion?: string;
+}): JumbyConfig {
+  const output = params.buildOutput ?? "dist";
+  return {
+    schemaVersion: 1,
+    name: params.name,
+    slug: params.slug ?? slugify(params.name),
+    engine: params.engine ?? "custom",
+    entry: params.entry ?? path.posix.join(output, "index.html"),
+    sdk: {
+      package: SDK_PACKAGE_NAME,
+      version: params.sdkVersion ?? DEFAULT_SDK_VERSION,
+    },
+    build: {
+      command: params.buildCommand ?? "npm run build",
+      output,
+    },
+  };
+}
+
+export function getConfigPath(projectDir: string): string {
+  return path.join(projectDir, CONFIG_FILENAME);
+}
+
+export interface LoadConfigResult {
+  config?: JumbyConfig;
+  configPath: string;
+  raw?: unknown;
+  errors: string[];
+  exists: boolean;
+}
+
+export async function loadConfig(projectDir: string): Promise<LoadConfigResult> {
+  const configPath = getConfigPath(projectDir);
+  let text: string;
+  try {
+    text = await readFile(configPath, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return {
+        configPath,
+        exists: false,
+        errors: [
+          `Missing ${CONFIG_FILENAME} in ${projectDir}. Run "jumby init" to create one.`,
+        ],
+      };
+    }
+    return {
+      configPath,
+      exists: false,
+      errors: [`Failed to read ${CONFIG_FILENAME}: ${(err as Error).message}`],
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return {
+      configPath,
+      exists: true,
+      errors: [`Invalid JSON in ${CONFIG_FILENAME}: ${(err as Error).message}`],
+    };
+  }
+
+  const result = jumbyConfigSchema.safeParse(parsed);
+  if (!result.success) {
+    return {
+      configPath,
+      exists: true,
+      raw: parsed,
+      errors: formatZodErrors(result.error),
+    };
+  }
+
+  return {
+    config: result.data,
+    configPath,
+    raw: parsed,
+    errors: [],
+    exists: true,
+  };
+}
+
+export async function writeConfig(
+  projectDir: string,
+  config: JumbyConfig
+): Promise<string> {
+  const configPath = getConfigPath(projectDir);
+  const validated = jumbyConfigSchema.parse(config);
+  await writeFile(configPath, `${JSON.stringify(validated, null, 2)}\n`, "utf8");
+  return configPath;
+}
+
+export function formatZodErrors(error: z.ZodError): string[] {
+  return error.issues.map((issue) => {
+    const field = issue.path.length > 0 ? issue.path.join(".") : "(root)";
+    return `${field}: ${issue.message}`;
+  });
+}
