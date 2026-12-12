@@ -1,9 +1,13 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { runBuild } from "../src/commands/build.js";
-import { createLocalShellServer } from "../src/commands/dev.js";
+import {
+  createLocalShellServer,
+  renderLocalShellHtml,
+} from "../src/commands/dev.js";
 import { runInit } from "../src/commands/init.js";
 import { runValidate } from "../src/commands/validate.js";
 
@@ -22,8 +26,69 @@ afterEach(async () => {
   }
 });
 
-describe("jumby validate, build, and local shell", () => {
-  it("passes validation on a properly built project", async () => {
+interface MockElement {
+  id?: string;
+  textContent: string;
+  innerHTML: string;
+  disabled: boolean;
+  checked: boolean;
+  className: string;
+  onclick?: () => void;
+  classList: {
+    add: (c: string) => void;
+    remove: (c: string) => void;
+    contains: (c: string) => boolean;
+  };
+  attrs: Record<string, string>;
+  listeners: Record<string, Array<() => void>>;
+  setAttribute: (k: string, v: string) => void;
+  addEventListener: (ev: string, fn: () => void) => void;
+  click: () => void;
+  prepend: (...children: unknown[]) => void;
+  append: (...children: unknown[]) => void;
+  children: unknown[];
+}
+
+function makeMockElement(id?: string): MockElement {
+  const classes = new Set<string>();
+  const el: MockElement = {
+    id,
+    textContent: "",
+    innerHTML: "",
+    disabled: false,
+    checked: id === "ad-reward-toggle",
+    className: "",
+    attrs: {},
+    listeners: {},
+    children: [],
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c),
+    },
+    setAttribute: (k, v) => {
+      el.attrs[k] = v;
+    },
+    addEventListener: (ev, fn) => {
+      el.listeners[ev] = el.listeners[ev] ?? [];
+      el.listeners[ev]!.push(fn);
+    },
+    click: () => {
+      el.onclick?.();
+      for (const fn of el.listeners.click ?? []) fn();
+    },
+    prepend: (...items) => {
+      el.children.unshift(...items);
+    },
+    append: (...items) => {
+      el.children.push(...items);
+    },
+  };
+  return el;
+}
+
+describe("jumby validate, build, and v1 local shell emulator", () => {
+  it("passes validation cleanly on a properly built v1 project", async () => {
     const dir = await makeTempDir();
     await runInit({
       cwd: dir,
@@ -49,7 +114,7 @@ describe("jumby validate, build, and local shell", () => {
     expect(report.stats?.fileCount).toBe(2);
   });
 
-  it("flags missing build output, forbidden files, symlink escapes, and absolute asset paths", async () => {
+  it("flags missing build output, forbidden files, invalid artifact paths, symlink escapes, and absolute asset paths", async () => {
     const dir = await makeTempDir();
     await runInit({
       cwd: dir,
@@ -58,20 +123,19 @@ describe("jumby validate, build, and local shell", () => {
       skipInstall: true,
     });
 
-    // First: missing build output
     const missingBuild = await runValidate({ cwd: dir, quiet: true });
     expect(missingBuild.valid).toBe(false);
     expect(missingBuild.issues.map((i) => i.code)).toContain(
       "BUILD_OUTPUT_MISSING"
     );
 
-    // Create dist with absolute asset path, .env file, and escaping symlink
     await mkdir(path.join(dir, "dist"), { recursive: true });
     await writeFile(
       path.join(dir, "dist/index.html"),
       '<!doctype html><html><body><script src="/assets/app.js"></script></body></html>'
     );
     await writeFile(path.join(dir, "dist/.env"), "SECRET=123\n");
+    await writeFile(path.join(dir, "dist/bad file name.js"), "console.log(1);");
     const outsideFile = path.join(dir, "outside.txt");
     await writeFile(outsideFile, "secret");
     await symlink(outsideFile, path.join(dir, "dist/escape.txt"));
@@ -80,6 +144,7 @@ describe("jumby validate, build, and local shell", () => {
     const codes = report.issues.map((i) => i.code);
     expect(report.valid).toBe(false);
     expect(codes).toContain("FORBIDDEN_FILE");
+    expect(codes).toContain("INVALID_ASSET_PATH");
     expect(codes).toContain("SYMLINK_ESCAPE");
     expect(codes).toContain("ENTRY_ABSOLUTE_ASSET_PATH");
   });
@@ -111,7 +176,7 @@ describe("jumby validate, build, and local shell", () => {
     expect(result.totalBytes).toBeGreaterThan(0);
   });
 
-  it("serves local Jumby Player Shell emulator with health endpoint and sandboxed iframe", async () => {
+  it("serves local Jumby Player Shell emulator with v1 protocol health endpoint", async () => {
     const shell = await createLocalShellServer({
       gameName: "Shell Demo",
       gameSlug: "shell-demo",
@@ -122,16 +187,314 @@ describe("jumby validate, build, and local shell", () => {
     try {
       const healthRes = await fetch(`${shell.url}/health`);
       expect(healthRes.status).toBe(200);
-      const health = (await healthRes.json()) as { ok: boolean; gameUrl: string };
+      const health = (await healthRes.json()) as {
+        ok: boolean;
+        protocolVersion: number;
+        gameUrl: string;
+      };
       expect(health.ok).toBe(true);
+      expect(health.protocolVersion).toBe(1);
 
       const pageRes = await fetch(shell.url);
       const html = await pageRes.text();
       expect(html).toContain("Jumby Local Shell");
-      expect(html).toContain("http://127.0.0.1:5173");
-      expect(html).toContain("jumby:init:ack");
+      expect(html).toContain("shell.initialize.result");
+      expect(html).toContain("leaderboards.submitScore");
     } finally {
       await shell.close();
     }
+  });
+
+  it("handles full v1 @jumby/protocol wire contract in local shell script", async () => {
+    const html = renderLocalShellHtml({
+      gameName: "Proto Test",
+      gameSlug: "proto-test",
+      gameUrl: "http://127.0.0.1:5173",
+      leaderboards: [
+        { id: "high_scores", name: "High Scores", sort: "desc", period: "all_time" },
+        { id: "speedrun", name: "Speedrun", sort: "asc", period: "all_time" },
+      ],
+    });
+    const match = html.match(
+      /<script id="jumby-local-shell-script">([\s\S]*?)<\/script>/
+    );
+    expect(match).not.toBeNull();
+    const scriptBody = match![1]!;
+
+    const received: Array<Record<string, unknown>> = [];
+    const contentWindow = {
+      postMessage: (msg: Record<string, unknown>) => {
+        received.push(msg);
+      },
+    };
+    const elements = new Map<string, MockElement>();
+    const getEl = (id: string) => {
+      if (!elements.has(id)) elements.set(id, makeMockElement(id));
+      return elements.get(id)!;
+    };
+    const frameEl = getEl("game-frame") as MockElement & {
+      contentWindow: typeof contentWindow;
+    };
+    frameEl.contentWindow = contentWindow;
+
+    let messageListener: ((ev: { data: unknown; source: unknown }) => void) | undefined;
+    const mockWindow = {
+      location: { origin: "http://127.0.0.1:4173", search: "?invite=abc42" },
+      addEventListener: (
+        ev: string,
+        fn: (event: { data: unknown; source: unknown }) => void
+      ) => {
+        if (ev === "message") messageListener = fn;
+      },
+    };
+    const mockDocument = {
+      getElementById: (id: string) => getEl(id),
+      createElement: () => makeMockElement(),
+    };
+
+    vm.runInNewContext(scriptBody, {
+      window: mockWindow,
+      document: mockDocument,
+      URL,
+      URLSearchParams,
+      TextEncoder,
+      crypto: globalThis.crypto,
+      setTimeout: (fn: () => void) => {
+        fn();
+        return 1;
+      },
+      clearTimeout: () => undefined,
+      Date,
+      Map,
+      Set,
+      JSON,
+      String,
+      Object,
+      Array,
+      Boolean,
+      Error,
+      Promise,
+    });
+
+    const postFromGame = async (data: Record<string, unknown>) => {
+      messageListener!({ data, source: contentWindow });
+      await new Promise((r) => setImmediate(r));
+    };
+
+    const env = { channel: "jumby", protocolVersion: 1 };
+
+    // 1. Reject incompatible SDK major version
+    await postFromGame({
+      ...env,
+      type: "sdk.initialize",
+      requestId: "init-bad",
+      gameId: "proto-test",
+      sdkVersion: "0.9.0",
+    });
+    expect(received.at(-1)).toMatchObject({
+      type: "shell.initialize.result",
+      requestId: "init-bad",
+      ok: false,
+      error: { code: "INCOMPATIBLE_SDK" },
+    });
+
+    // 2. Accept v1 sdk.initialize
+    await postFromGame({
+      ...env,
+      type: "sdk.initialize",
+      requestId: "init-1",
+      gameId: "proto-test",
+      sdkVersion: "1.0.0",
+    });
+    const initReply = received.at(-1) as {
+      ok: boolean;
+      session: { sessionId: string; gameId: string; profile: { playerId: string } };
+      capabilities: string[];
+    };
+    expect(initReply.ok).toBe(true);
+    expect(initReply.session.gameId).toBe("proto-test");
+    expect(initReply.capabilities).toContain("save.set");
+    expect(initReply.capabilities).toContain("leaderboards.submitScore");
+    const sessionId = initReply.session.sessionId;
+
+    // 3. Strict lifecycle transitions
+    await postFromGame({ ...env, type: "sdk.lifecycle", sessionId, event: { type: "game.ready" } });
+    expect(getEl("phase-badge").textContent).toBe("ready");
+    await postFromGame({ ...env, type: "sdk.lifecycle", sessionId, event: { type: "game.start" } });
+    expect(getEl("phase-badge").textContent).toBe("running");
+
+    // 4. Shell pause & audioMute controls
+    getEl("pause-btn").click();
+    expect(received.at(-1)).toMatchObject({
+      type: "shell.lifecycle",
+      sessionId,
+      event: { type: "game.pause" },
+    });
+    getEl("mute-btn").click();
+    expect(received.at(-1)).toMatchObject({
+      type: "shell.lifecycle",
+      sessionId,
+      event: { type: "game.audioMute", muted: true },
+    });
+
+    // 5. Save get/set/getAll/delete
+    await postFromGame({
+      ...env,
+      type: "sdk.request",
+      requestId: "s1",
+      sessionId,
+      method: "save.set",
+      params: { key: "level", value: 7, schemaVersion: 2 },
+    });
+    expect(received.at(-1)).toMatchObject({ type: "shell.response", requestId: "s1", ok: true, result: null });
+
+    await postFromGame({
+      ...env,
+      type: "sdk.request",
+      requestId: "s2",
+      sessionId,
+      method: "save.get",
+      params: { key: "level" },
+    });
+    expect(received.at(-1)).toMatchObject({
+      type: "shell.response",
+      requestId: "s2",
+      ok: true,
+      result: { found: true, value: 7, schemaVersion: 2 },
+    });
+
+    await postFromGame({
+      ...env,
+      type: "sdk.request",
+      requestId: "s3",
+      sessionId,
+      method: "save.getAll",
+      params: null,
+    });
+    expect(received.at(-1)).toMatchObject({
+      ok: true,
+      result: { level: { value: 7, schemaVersion: 2 } },
+    });
+
+    await postFromGame({
+      ...env,
+      type: "sdk.request",
+      requestId: "s4",
+      sessionId,
+      method: "save.delete",
+      params: { key: "level" },
+    });
+    expect(received.at(-1)).toMatchObject({ ok: true, result: null });
+
+    // 6. Share createUrl & getParam
+    await postFromGame({
+      ...env,
+      type: "sdk.request",
+      requestId: "sh1",
+      sessionId,
+      method: "share.getParam",
+      params: { name: "invite" },
+    });
+    expect(received.at(-1)).toMatchObject({ ok: true, result: { value: "abc42" } });
+
+    await postFromGame({
+      ...env,
+      type: "sdk.request",
+      requestId: "sh2",
+      sessionId,
+      method: "share.createUrl",
+      params: { params: { room: "alpha" } },
+    });
+    expect(received.at(-1)).toMatchObject({
+      ok: true,
+      result: { url: "http://127.0.0.1:4173/games/proto-test?room=alpha" },
+    });
+
+    // 7. Ads showRewarded (with progress, pause/resume, reward toggle, and cooldown)
+    const beforeAdIdx = received.length;
+    await postFromGame({
+      ...env,
+      type: "sdk.request",
+      requestId: "ad1",
+      sessionId,
+      method: "ads.showRewarded",
+      params: { placement: "extra_life" },
+    });
+    const adMessages = received.slice(beforeAdIdx);
+    expect(adMessages.some((m) => m.type === "shell.request.progress" && m.stage === "started")).toBe(true);
+    expect(adMessages.some((m) => m.type === "shell.lifecycle" && (m.event as { type: string }).type === "game.pause")).toBe(true);
+    expect(adMessages.some((m) => m.type === "shell.lifecycle" && (m.event as { type: string }).type === "game.resume")).toBe(true);
+    expect(adMessages.at(-1)).toMatchObject({
+      type: "shell.response",
+      requestId: "ad1",
+      ok: true,
+      result: { completed: true },
+    });
+
+    // Enable cooldown -> immediate second ad returns completed: false
+    getEl("ad-cooldown-toggle").checked = true;
+    await postFromGame({
+      ...env,
+      type: "sdk.request",
+      requestId: "ad2",
+      sessionId,
+      method: "ads.showCommercial",
+      params: null,
+    });
+    expect(received.at(-1)).toMatchObject({
+      requestId: "ad2",
+      ok: true,
+      result: { completed: false },
+    });
+
+    // 8. Leaderboards submitScore / getTopScores / getPlayerRank (asc sort check)
+    await postFromGame({
+      ...env,
+      type: "sdk.request",
+      requestId: "lb1",
+      sessionId,
+      method: "leaderboards.submitScore",
+      params: { leaderboardId: "speedrun", score: 42 },
+    });
+    await postFromGame({
+      ...env,
+      type: "sdk.request",
+      requestId: "lb2",
+      sessionId,
+      method: "leaderboards.submitScore",
+      params: { leaderboardId: "speedrun", score: 31 },
+    });
+    await postFromGame({
+      ...env,
+      type: "sdk.request",
+      requestId: "lb3",
+      sessionId,
+      method: "leaderboards.getTopScores",
+      params: { leaderboardId: "speedrun", limit: 5 },
+    });
+    expect(received.at(-1)).toMatchObject({
+      requestId: "lb3",
+      ok: true,
+      result: [
+        {
+          rank: 1,
+          score: 31,
+          player: { playerId: "local_player_1", displayName: "Local Player", avatarUrl: null },
+        },
+      ],
+    });
+    await postFromGame({
+      ...env,
+      type: "sdk.request",
+      requestId: "lb4",
+      sessionId,
+      method: "leaderboards.getPlayerRank",
+      params: { leaderboardId: "speedrun" },
+    });
+    expect(received.at(-1)).toMatchObject({
+      requestId: "lb4",
+      ok: true,
+      result: { rank: 1, score: 31 },
+    });
   });
 });

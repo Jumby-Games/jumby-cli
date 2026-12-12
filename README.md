@@ -36,7 +36,7 @@ jumby init my-game --yes --name "Space Runner" --template minimal
 jumby init --yes
 ```
 
-The default `minimal` template scaffolds a Vite + TypeScript project (`index.html`, `src/main.ts`, `vite.config.ts`, `jumby.config.json`) with `@jumby/game-sdk` wired up and no rendering library or `<canvas>` assumed. Supported `--template` values: `minimal`, `react`, `phaser`, `pixi`.
+The default `minimal` template scaffolds a Vite + TypeScript project (`index.html`, `src/main.ts`, `vite.config.ts`, `jumby.config.json`) using the v1 `@jumby/game-sdk` singleton (`import { jumby } from "@jumby/game-sdk"`) with `jumby.initialize`, lifecycle calls (`ready`, `start`), and shell hooks (`game.pause`, `game.resume`, `game.audioMute`), with no rendering library or `<canvas>` assumed. Supported `--template` values: `minimal`, `react`, `phaser`, `pixi`.
 
 ### Local Development
 
@@ -44,7 +44,7 @@ The default `minimal` template scaffolds a Vite + TypeScript project (`index.htm
 jumby dev [--port 5173] [--shell-port 4173] [--no-shell]
 ```
 
-Starts your game dev server alongside a local Jumby Player Shell emulator (`http://127.0.0.1:4173`) that hosts your game in a sandboxed iframe and logs `@jumby/game-sdk` bridge events.
+Starts your game dev server alongside a local Jumby Player Shell emulator (`http://127.0.0.1:4173`) implementing the full v1 `@jumby/protocol` bridge: `sdk.initialize`, strict lifecycle transitions, shell pause/resume/audio-mute controls, `save.*`, `analytics.track`, simulated `ads.showCommercial`/`showRewarded` overlays with reward & cooldown toggles, `player.*`, `share.*`, and local mock `leaderboards.*`.
 
 ### Validation
 
@@ -52,7 +52,7 @@ Starts your game dev server alongside a local Jumby Player Shell emulator (`http
 jumby validate [--strict] [--skip-build-check] [--json]
 ```
 
-Checks `jumby.config.json`, `@jumby/game-sdk` dependency and initialization/lifecycle wiring, build output & entry HTML, relative asset paths, file limits, forbidden files, symlinks, and configured assets.
+Checks `jumby.config.json` (including optional `leaderboards`), `@jumby/game-sdk` v1 dependency and initialization/lifecycle/shell-hook wiring, build output & entry HTML, artifact asset-path rules, relative asset paths, file limits, forbidden files, symlinks, and configured assets.
 
 ### Build
 
@@ -65,10 +65,10 @@ Runs `build.command` from `jumby.config.json` and verifies `build.output` and `e
 ### Publish
 
 ```bash
-jumby publish [--dry-run] [--skip-build] [--draft] [--version <semver>] [--json]
+jumby publish [--dry-run] [--skip-build] [--draft] [--archive] [--version <semver>] [--json]
 ```
 
-Runs `build` and local `validate` checks, packages the build output into a deterministic ZIP with SHA-256 checksum, requests a signed R2 upload URL from the Jumby API, uploads directly to R2, and finalizes the release.
+Runs `build` and local `validate` checks, ensures the game exists (`POST /v1/games`), uploads build artifacts directly to R2 via signed URLs (`POST /v1/games/:gameId/artifacts`, with automatic ZIP fallback via `POST /v1/games/:gameId/uploads`), registers the build (`POST /v1/games/:gameId/builds`), and advances build state (`uploaded` -> `validating` -> `published` via `PATCH /v1/builds/:buildId`).
 
 ## `jumby.config.json`
 
@@ -81,12 +81,20 @@ Runs `build` and local `validate` checks, packages the build output into a deter
   "entry": "dist/index.html",
   "sdk": {
     "package": "@jumby/game-sdk",
-    "version": "^0.1.0"
+    "version": "^1.0.0"
   },
   "build": {
     "command": "npm run build",
     "output": "dist"
-  }
+  },
+  "leaderboards": [
+    {
+      "id": "high_scores",
+      "name": "High Scores",
+      "sort": "desc",
+      "period": "all_time"
+    }
+  ]
 }
 ```
 

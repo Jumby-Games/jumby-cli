@@ -20,7 +20,7 @@ afterEach(async () => {
 });
 
 describe("jumby init", () => {
-  it("scaffolds a minimal Vite + TypeScript project with @jumby/game-sdk and no canvas or rendering library", async () => {
+  it("scaffolds a minimal Vite + TypeScript project using v1 jumby singleton and no canvas or rendering library", async () => {
     const parentDir = await makeTempDir();
     const installCalls: Array<{ pm: PackageManager; args: string[] }> = [];
 
@@ -39,6 +39,7 @@ describe("jumby init", () => {
     expect(result.template).toBe("minimal");
     expect(result.config.slug).toBe("my-space-game");
     expect(result.config.engine).toBe("custom");
+    expect(result.config.sdk.version).toBe("^1.0.0");
     expect(result.sdkInstalled).toBe(true);
     expect(installCalls).toEqual([{ pm: "npm", args: ["install"] }]);
 
@@ -47,7 +48,10 @@ describe("jumby init", () => {
     const mainTs = await readFile(path.join(projectDir, "src/main.ts"), "utf8");
     const pkg = JSON.parse(
       await readFile(path.join(projectDir, "package.json"), "utf8")
-    ) as { dependencies: Record<string, string>; devDependencies: Record<string, string> };
+    ) as {
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    };
     const viteConfig = await readFile(
       path.join(projectDir, "vite.config.ts"),
       "utf8"
@@ -56,11 +60,16 @@ describe("jumby init", () => {
     // No <canvas> or rendering library assumed in default minimal template
     expect(indexHtml).not.toContain("<canvas");
     expect(indexHtml).toContain('<div id="app"></div>');
-    expect(mainTs).toContain('@jumby/game-sdk');
+    // Uses v1 singleton + lifecycle + shell hooks
+    expect(mainTs).toContain('import { jumby } from "@jumby/game-sdk"');
     expect(mainTs).toContain("jumby.initialize");
-    expect(mainTs).toContain("jumby.lifecycle.ready()");
+    expect(mainTs).toContain("jumby.ready()");
+    expect(mainTs).toContain("jumby.start()");
+    expect(mainTs).toContain('jumby.on("game.pause"');
+    expect(mainTs).toContain('jumby.on("game.resume"');
+    expect(mainTs).toContain('jumby.on("game.audioMute"');
     expect(viteConfig).toContain('base: "./"');
-    expect(Object.keys(pkg.dependencies)).toEqual(["@jumby/game-sdk"]);
+    expect(pkg.dependencies).toEqual({ "@jumby/game-sdk": "^1.0.0" });
     expect(pkg.devDependencies).toHaveProperty("vite");
     expect(pkg.devDependencies).toHaveProperty("typescript");
   });
@@ -69,7 +78,8 @@ describe("jumby init", () => {
     const projectDir = await makeTempDir();
     await mkdir(path.join(projectDir, "src"), { recursive: true });
     const originalMain = "// existing custom game code\nconsole.log('keep me');\n";
-    const originalHtml = "<!doctype html><html><body><canvas id='c'></canvas></body></html>\n";
+    const originalHtml =
+      "<!doctype html><html><body><canvas id='c'></canvas></body></html>\n";
 
     await writeFile(
       path.join(projectDir, "package.json"),
@@ -79,7 +89,10 @@ describe("jumby init", () => {
         dependencies: { phaser: "^3.87.0" },
       })
     );
-    await writeFile(path.join(projectDir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    await writeFile(
+      path.join(projectDir, "pnpm-lock.yaml"),
+      "lockfileVersion: '9.0'\n"
+    );
     await writeFile(path.join(projectDir, "index.html"), originalHtml);
     await writeFile(path.join(projectDir, "src/main.ts"), originalMain);
 

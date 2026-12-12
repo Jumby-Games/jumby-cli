@@ -4,7 +4,12 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import pc from "picocolors";
-import { loadConfig } from "../lib/config.js";
+import { loadConfig, type LeaderboardDefinition } from "../lib/config.js";
+import {
+  BRIDGE_CHANNEL,
+  PROTOCOL_VERSION,
+  SDK_MAJOR_VERSION,
+} from "../lib/constants.js";
 import { CliError, logInfo, logSuccess } from "../lib/output.js";
 
 export interface LocalShellServer {
@@ -13,17 +18,28 @@ export interface LocalShellServer {
   close: () => Promise<void>;
 }
 
-export function renderLocalShellHtml(params: {
+export interface RenderLocalShellOptions {
   gameName: string;
   gameSlug: string;
+  gameId?: string;
   gameUrl: string;
-}): string {
+  leaderboards?: LeaderboardDefinition[];
+}
+
+export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
   const safeName = params.gameName
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
   const safeUrl = params.gameUrl.replace(/"/g, "&quot;");
-  const safeSlug = JSON.stringify(params.gameSlug);
+  const shellConfigJson = JSON.stringify({
+    channel: BRIDGE_CHANNEL,
+    protocolVersion: PROTOCOL_VERSION,
+    sdkMajorVersion: SDK_MAJOR_VERSION,
+    gameSlug: params.gameSlug,
+    gameId: params.gameId ?? params.gameSlug,
+    leaderboards: params.leaderboards ?? [],
+  }).replace(/</g, "\\u003c");
 
   return `<!doctype html>
 <html lang="en">
@@ -34,86 +50,544 @@ export function renderLocalShellHtml(params: {
     <style>
       * { box-sizing: border-box; }
       body { margin: 0; font-family: system-ui, sans-serif; background: #0f1115; color: #e6e8ec; display: flex; flex-direction: column; height: 100vh; }
-      header { padding: 0.6rem 1rem; background: #171a21; border-bottom: 1px solid #262b36; display: flex; align-items: center; justify-content: space-between; font-size: 0.875rem; }
+      header { padding: 0.55rem 1rem; background: #171a21; border-bottom: 1px solid #262b36; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; font-size: 0.82rem; flex-wrap: wrap; }
+      .controls { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
+      button { background: #262b36; color: #e6e8ec; border: 1px solid #394152; border-radius: 5px; padding: 0.3rem 0.6rem; font-size: 0.78rem; cursor: pointer; }
+      button:hover:not(:disabled) { background: #313847; }
+      button:disabled { opacity: 0.45; cursor: not-allowed; }
+      .badge { padding: 0.2rem 0.5rem; border-radius: 999px; background: #1e293b; color: #7dd3fc; font-weight: 600; font-size: 0.74rem; }
       .workspace { flex: 1; display: flex; min-height: 0; }
+      .stage { flex: 1; position: relative; min-width: 0; display: flex; }
       iframe { flex: 1; border: 0; background: #000; width: 100%; height: 100%; }
-      aside { width: 320px; border-left: 1px solid #262b36; background: #13161c; display: flex; flex-direction: column; }
-      aside h2 { margin: 0; padding: 0.6rem 0.75rem; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: #9aa3b2; border-bottom: 1px solid #262b36; }
-      #log { flex: 1; overflow: auto; padding: 0.5rem 0.75rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem; line-height: 1.45; }
+      .overlay { position: absolute; inset: 0; background: rgba(10, 12, 18, 0.84); display: none; flex-direction: column; align-items: center; justify-content: center; gap: 0.75rem; text-align: center; padding: 1.5rem; z-index: 10; }
+      .overlay.visible { display: flex; }
+      aside { width: 340px; border-left: 1px solid #262b36; background: #13161c; display: flex; flex-direction: column; }
+      aside h2 { margin: 0; padding: 0.55rem 0.75rem; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: #9aa3b2; border-bottom: 1px solid #262b36; }
+      .dev-toggles { padding: 0.55rem 0.75rem; border-bottom: 1px solid #262b36; display: flex; flex-direction: column; gap: 0.4rem; font-size: 0.76rem; color: #cbd5e1; }
+      .dev-toggles label { display: flex; align-items: center; gap: 0.4rem; cursor: pointer; }
+      #log { flex: 1; overflow: auto; padding: 0.5rem 0.75rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.73rem; line-height: 1.45; }
       .entry { margin-bottom: 0.4rem; padding-bottom: 0.4rem; border-bottom: 1px solid #1e222b; word-break: break-word; }
       .tag { color: #7dd3fc; font-weight: 600; }
+      .tag.warn { color: #fbbf24; }
     </style>
   </head>
   <body>
     <header>
-      <div><strong>Jumby Local Shell</strong> &middot; ${safeName}</div>
-      <div>Game URL: <a href="${safeUrl}" target="_blank" rel="noreferrer" style="color:#7dd3fc">${safeUrl}</a></div>
+      <div class="controls">
+        <strong>Jumby Local Shell</strong>
+        <span>&middot; ${safeName}</span>
+        <span id="phase-badge" class="badge">loading</span>
+      </div>
+      <div class="controls">
+        <button id="pause-btn" type="button" disabled>Pause</button>
+        <button id="mute-btn" type="button" aria-pressed="false">Mute</button>
+        <button id="auth-btn" type="button">Player: Signed In</button>
+        <a href="${safeUrl}" target="_blank" rel="noreferrer" style="color:#7dd3fc;font-size:0.78rem">Open Game</a>
+      </div>
     </header>
     <div class="workspace">
-      <iframe
-        id="game-frame"
-        src="${safeUrl}"
-        sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"
-        allow="autoplay; fullscreen; gamepad"
-      ></iframe>
+      <div class="stage">
+        <iframe
+          id="game-frame"
+          src="${safeUrl}"
+          sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"
+          allow="autoplay; fullscreen; gamepad"
+        ></iframe>
+        <div id="shell-overlay" class="overlay" role="status">
+          <div id="overlay-title" style="font-size:1.1rem;font-weight:600">Paused</div>
+          <div id="overlay-actions" class="controls"></div>
+        </div>
+      </div>
       <aside>
-        <h2>SDK Bridge Events</h2>
+        <h2>Ad &amp; Runtime Controls</h2>
+        <div class="dev-toggles">
+          <label><input id="ad-reward-toggle" type="checkbox" checked /> Rewarded ad completes</label>
+          <label><input id="ad-cooldown-toggle" type="checkbox" /> Enforce 60s ad cooldown</label>
+          <div class="controls">
+            <button id="ad-reset-btn" type="button">Reset Ad Cooldown</button>
+            <button id="clear-log-btn" type="button">Clear Log</button>
+          </div>
+        </div>
+        <h2>SDK v1 Bridge Events</h2>
         <div id="log"></div>
       </aside>
     </div>
-    <script>
-      const logEl = document.getElementById("log");
-      const frame = document.getElementById("game-frame");
-      const gameSlug = ${safeSlug};
-      const localSaveStore = new Map();
+    <script id="jumby-local-shell-script">
+      (function () {
+        const CONFIG = ${shellConfigJson};
+        const ENVELOPE = { channel: CONFIG.channel, protocolVersion: CONFIG.protocolVersion };
+        const PUBLIC_CAPABILITIES = [
+          "analytics.track",
+          "ads.showCommercial",
+          "ads.showRewarded",
+          "player.login",
+          "player.getProfile",
+          "share.createUrl",
+          "share.getParam",
+          "leaderboards.getTopScores",
+        ];
+        const ACCOUNT_CAPABILITIES = [
+          "save.get",
+          "save.set",
+          "save.delete",
+          "save.getAll",
+          "leaderboards.submitScore",
+          "leaderboards.getPlayerRank",
+        ];
+        const TRANSITIONS = {
+          "game.ready": { loading: "ready" },
+          "game.start": { ready: "running" },
+          "game.pause": { running: "paused" },
+          "game.resume": { paused: "running" },
+          "game.over": { running: "over", paused: "over" },
+          "game.restart": { over: "running" },
+        };
+        const MAX_SAVE_BYTES = 1024 * 1024;
+        const AD_COOLDOWN_MS = 60000;
 
-      function appendLog(tag, payload) {
-        const div = document.createElement("div");
-        div.className = "entry";
-        const time = new Date().toLocaleTimeString();
-        div.innerHTML = '<span class="tag">[' + time + ' ' + tag + ']</span> ' +
-          String(JSON.stringify(payload)).replace(/</g, "&lt;");
-        logEl.prepend(div);
-      }
+        const frame = document.getElementById("game-frame");
+        const logEl = document.getElementById("log");
+        const phaseBadge = document.getElementById("phase-badge");
+        const pauseBtn = document.getElementById("pause-btn");
+        const muteBtn = document.getElementById("mute-btn");
+        const authBtn = document.getElementById("auth-btn");
+        const overlay = document.getElementById("shell-overlay");
+        const overlayTitle = document.getElementById("overlay-title");
+        const overlayActions = document.getElementById("overlay-actions");
+        const adRewardToggle = document.getElementById("ad-reward-toggle");
+        const adCooldownToggle = document.getElementById("ad-cooldown-toggle");
+        const adResetBtn = document.getElementById("ad-reset-btn");
+        const clearLogBtn = document.getElementById("clear-log-btn");
 
-      window.addEventListener("message", (event) => {
-        const data = event.data;
-        if (!data || typeof data !== "object") return;
-        const type = data.type || data.event || "message";
-        appendLog(String(type), data);
+        const leaderboardMeta = new Map(
+          (CONFIG.leaderboards || []).map((lb) => [lb.id, lb])
+        );
+        const saveStore = new Map();
+        const leaderboardStore = new Map();
 
-        if (frame && frame.contentWindow && event.source === frame.contentWindow) {
-          if (type === "jumby:init" || type === "jumby:handshake" || type === "sdk.init") {
-            frame.contentWindow.postMessage({
-              type: "jumby:init:ack",
+        let sessionId = null;
+        let phase = "loading";
+        let lastLifecycle = null;
+        let shellPaused = false;
+        let muted = false;
+        let signedIn = true;
+        let activeAd = false;
+        let lastAdAt = 0;
+
+        const defaultProfile = {
+          playerId: "local_player_1",
+          displayName: "Local Player",
+          avatarUrl: null,
+        };
+
+        function currentProfile() {
+          return signedIn ? { ...defaultProfile } : null;
+        }
+
+        function currentCapabilities() {
+          return signedIn
+            ? [...PUBLIC_CAPABILITIES, ...ACCOUNT_CAPABILITIES]
+            : [...PUBLIC_CAPABILITIES];
+        }
+
+        function appendLog(tag, payload, isWarn) {
+          if (!logEl) return;
+          const div = document.createElement("div");
+          div.className = "entry";
+          const time = new Date().toLocaleTimeString();
+          const cls = isWarn ? "tag warn" : "tag";
+          div.innerHTML =
+            '<span class="' + cls + '">[' + time + " " + tag + "]</span> " +
+            String(JSON.stringify(payload)).replace(/</g, "&lt;");
+          logEl.prepend(div);
+        }
+
+        function updateUi() {
+          if (phaseBadge) phaseBadge.textContent = phase;
+          if (pauseBtn) {
+            pauseBtn.disabled = phase !== "running" && phase !== "paused";
+            pauseBtn.textContent = shellPaused ? "Resume" : "Pause";
+          }
+          if (muteBtn) {
+            muteBtn.setAttribute("aria-pressed", String(muted));
+            muteBtn.textContent = muted ? "Unmute" : "Mute";
+          }
+          if (authBtn) {
+            authBtn.textContent = signedIn ? "Player: Signed In" : "Player: Guest";
+          }
+          if (overlay && !activeAd) {
+            if (shellPaused) {
+              overlayTitle.textContent = "Paused by Shell";
+              overlayActions.innerHTML = "";
+              overlay.classList.add("visible");
+            } else {
+              overlay.classList.remove("visible");
+            }
+          }
+        }
+
+        function send(message) {
+          if (frame && frame.contentWindow) {
+            frame.contentWindow.postMessage(message, "*");
+          }
+        }
+
+        function sendControl(event) {
+          if (!sessionId) return;
+          const msg = {
+            ...ENVELOPE,
+            type: "shell.lifecycle",
+            sessionId,
+            event,
+          };
+          appendLog("shell.lifecycle", event);
+          send(msg);
+        }
+
+        function isValidSdkVersion(version) {
+          return (
+            typeof version === "string" &&
+            /^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$/.test(version) &&
+            version.split(".")[0] === String(CONFIG.sdkMajorVersion)
+          );
+        }
+
+        function computeSaveBytes() {
+          let total = 0;
+          for (const [k, v] of saveStore.entries()) {
+            total += new TextEncoder().encode(k + JSON.stringify(v)).length;
+          }
+          return total;
+        }
+
+        function getLeaderboardBucket(leaderboardId, periodKey) {
+          const meta = leaderboardMeta.get(leaderboardId);
+          const period = periodKey || (meta && meta.period) || "all_time";
+          const bucketKey = leaderboardId + "::" + period;
+          if (!leaderboardStore.has(bucketKey)) {
+            leaderboardStore.set(bucketKey, new Map());
+          }
+          return { bucket: leaderboardStore.get(bucketKey), sort: (meta && meta.sort) || "desc" };
+        }
+
+        function rankedEntries(leaderboardId, periodKey) {
+          const { bucket, sort } = getLeaderboardBucket(leaderboardId, periodKey);
+          const rows = Array.from(bucket.values());
+          rows.sort((a, b) => (sort === "asc" ? a.score - b.score : b.score - a.score));
+          return rows.map((row, idx) => ({
+            rank: idx + 1,
+            score: row.score,
+            player: row.player,
+          }));
+        }
+
+        async function runSimulatedAd(request) {
+          const enforceCooldown = Boolean(adCooldownToggle && adCooldownToggle.checked);
+          if (
+            activeAd ||
+            phase !== "running" ||
+            (enforceCooldown && Date.now() - lastAdAt < AD_COOLDOWN_MS)
+          ) {
+            return { completed: false };
+          }
+          activeAd = true;
+          lastAdAt = Date.now();
+          const isRewarded = request.method === "ads.showRewarded";
+          const defaultCompleted = isRewarded
+            ? Boolean(!adRewardToggle || adRewardToggle.checked)
+            : true;
+
+          send({
+            ...ENVELOPE,
+            type: "shell.request.progress",
+            requestId: request.requestId,
+            sessionId: request.sessionId,
+            method: request.method,
+            stage: "started",
+          });
+          sendControl({ type: "game.pause" });
+
+          try {
+            const completed = await new Promise((resolve) => {
+              let settled = false;
+              let timer = null;
+              const finish = (value) => {
+                if (settled) return;
+                settled = true;
+                if (timer !== null) clearTimeout(timer);
+                resolve(value);
+              };
+              timer = setTimeout(() => finish(defaultCompleted), 1500);
+              if (overlay && overlayTitle && overlayActions) {
+                overlayTitle.textContent = isRewarded
+                  ? "Simulated Rewarded Ad" + (request.params && request.params.placement ? " (" + request.params.placement + ")" : "")
+                  : "Simulated Commercial Ad";
+                overlayActions.innerHTML = "";
+                const completeBtn = document.createElement("button");
+                completeBtn.type = "button";
+                completeBtn.textContent = "Finish Ad (Complete)";
+                completeBtn.onclick = () => finish(true);
+                const skipBtn = document.createElement("button");
+                skipBtn.type = "button";
+                skipBtn.textContent = "Skip Ad";
+                skipBtn.onclick = () => finish(false);
+                overlayActions.append(completeBtn, skipBtn);
+                overlay.classList.add("visible");
+              }
+            });
+            return { completed };
+          } finally {
+            activeAd = false;
+            if (overlay) overlay.classList.remove("visible");
+            sendControl({ type: "game.resume" });
+            updateUi();
+          }
+        }
+
+        async function dispatchRequest(request) {
+          const { method, params } = request;
+          switch (method) {
+            case "analytics.track":
+              return null;
+            case "save.get": {
+              const entry = saveStore.get(params.key);
+              return entry
+                ? { found: true, value: entry.value, schemaVersion: entry.schemaVersion }
+                : { found: false };
+            }
+            case "save.set": {
+              const nextEntry = {
+                value: params.value,
+                schemaVersion: params.schemaVersion ?? 1,
+              };
+              const prev = saveStore.get(params.key);
+              saveStore.set(params.key, nextEntry);
+              if (computeSaveBytes() > MAX_SAVE_BYTES) {
+                if (prev) saveStore.set(params.key, prev);
+                else saveStore.delete(params.key);
+                throw Object.assign(new Error("Save exceeds 1 MB cap."), { code: "SAVE_TOO_LARGE" });
+              }
+              return null;
+            }
+            case "save.delete":
+              saveStore.delete(params.key);
+              return null;
+            case "save.getAll": {
+              const all = {};
+              for (const [k, v] of saveStore.entries()) {
+                all[k] = { value: v.value, schemaVersion: v.schemaVersion };
+              }
+              return all;
+            }
+            case "player.getProfile":
+              return currentProfile();
+            case "player.login":
+              signedIn = true;
+              updateUi();
+              return { signedIn: true };
+            case "share.getParam":
+              if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(params.name)) {
+                return { value: null };
+              }
+              return { value: new URLSearchParams(window.location.search).get(params.name) };
+            case "share.createUrl": {
+              const url = new URL("/games/" + encodeURIComponent(CONFIG.gameSlug), window.location.origin);
+              const entries = Object.entries(params.params || {});
+              if (entries.length > 20) {
+                throw Object.assign(new Error("Too many share params."), { code: "INVALID_SHARE_PARAMS" });
+              }
+              for (const [key, value] of entries) {
+                if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(key) || typeof value !== "string" || value.length > 256) {
+                  throw Object.assign(new Error("Invalid share parameter."), { code: "INVALID_SHARE_PARAMS" });
+                }
+                url.searchParams.set(key, value);
+              }
+              return { url: url.href };
+            }
+            case "ads.showCommercial":
+            case "ads.showRewarded":
+              return runSimulatedAd(request);
+            case "leaderboards.submitScore": {
+              const player = currentProfile();
+              if (!player) {
+                throw Object.assign(new Error("Sign in required."), { code: "UNAUTHENTICATED" });
+              }
+              const { bucket, sort } = getLeaderboardBucket(params.leaderboardId, params.periodKey);
+              const existing = bucket.get(player.playerId);
+              const isBetter =
+                !existing ||
+                (sort === "asc" ? params.score < existing.score : params.score > existing.score);
+              if (isBetter) {
+                bucket.set(player.playerId, { score: params.score, player });
+              }
+              return null;
+            }
+            case "leaderboards.getTopScores": {
+              const limit = params.limit ?? 10;
+              return rankedEntries(params.leaderboardId, params.periodKey).slice(0, limit);
+            }
+            case "leaderboards.getPlayerRank": {
+              const player = currentProfile();
+              if (!player) return null;
+              const rows = rankedEntries(params.leaderboardId, params.periodKey);
+              return rows.find((r) => r.player.playerId === player.playerId) ?? null;
+            }
+            default:
+              throw Object.assign(new Error("Unsupported method"), { code: "UNSUPPORTED_CAPABILITY" });
+          }
+        }
+
+        async function handleMessage(event) {
+          const data = event.data;
+          if (
+            !data ||
+            typeof data !== "object" ||
+            data.channel !== CONFIG.channel ||
+            data.protocolVersion !== CONFIG.protocolVersion
+          ) {
+            return;
+          }
+          if (frame && frame.contentWindow && event.source && event.source !== frame.contentWindow) {
+            return;
+          }
+
+          if (data.type === "sdk.initialize") {
+            appendLog("sdk.initialize", { gameId: data.gameId, sdkVersion: data.sdkVersion });
+            if (!isValidSdkVersion(data.sdkVersion)) {
+              send({
+                ...ENVELOPE,
+                type: "shell.initialize.result",
+                requestId: data.requestId,
+                ok: false,
+                error: {
+                  code: "INCOMPATIBLE_SDK",
+                  message: "Expected @jumby/game-sdk major version " + CONFIG.sdkMajorVersion + ".",
+                },
+              });
+              return;
+            }
+            if (data.gameId !== CONFIG.gameId && data.gameId !== CONFIG.gameSlug) {
+              appendLog(
+                "warn",
+                { message: "gameId differs from jumby.config.json", received: data.gameId, expected: CONFIG.gameId },
+                true
+              );
+            }
+            sessionId =
+              typeof crypto !== "undefined" && crypto.randomUUID
+                ? crypto.randomUUID()
+                : "local-" + Date.now();
+            phase = "loading";
+            lastLifecycle = null;
+            shellPaused = false;
+            const profile = currentProfile();
+            send({
+              ...ENVELOPE,
+              type: "shell.initialize.result",
               requestId: data.requestId,
               ok: true,
               session: {
-                sessionId: "local-dev-session",
-                gameId: gameSlug,
-                mode: "development",
-                capabilities: ["lifecycle", "analytics", "save", "player"],
+                gameId: data.gameId,
+                sessionId,
+                ...(profile ? { profile } : {}),
               },
-            }, "*");
-          } else if (type === "jumby:save:set") {
-            localSaveStore.set(data.key, data.value);
-            frame.contentWindow.postMessage({
-              type: "jumby:save:set:ack",
+              capabilities: currentCapabilities(),
+            });
+            if (muted) sendControl({ type: "game.audioMute", muted: true });
+            updateUi();
+            return;
+          }
+
+          if (data.sessionId !== sessionId) return;
+
+          if (data.type === "sdk.lifecycle") {
+            const ev = data.event;
+            const next =
+              ev.type === "game.error"
+                ? "error"
+                : TRANSITIONS[ev.type] && TRANSITIONS[ev.type][phase];
+            if (!next || lastLifecycle === ev.type) {
+              appendLog(
+                "sdk.lifecycle.invalid",
+                { event: ev, currentPhase: phase, lastLifecycle },
+                true
+              );
+              return;
+            }
+            phase = next;
+            lastLifecycle = ev.type;
+            appendLog("sdk.lifecycle", ev);
+            updateUi();
+            return;
+          }
+
+          if (data.type === "sdk.request") {
+            appendLog("sdk.request", { method: data.method, params: data.params });
+            const reply = {
+              ...ENVELOPE,
+              type: "shell.response",
               requestId: data.requestId,
-              ok: true,
-            }, "*");
-          } else if (type === "jumby:save:get") {
-            frame.contentWindow.postMessage({
-              type: "jumby:save:get:ack",
-              requestId: data.requestId,
-              ok: true,
-              value: localSaveStore.get(data.key) ?? null,
-            }, "*");
+              sessionId: data.sessionId,
+              method: data.method,
+            };
+            if (!currentCapabilities().includes(data.method)) {
+              send({
+                ...reply,
+                ok: false,
+                error: { code: "UNSUPPORTED_CAPABILITY", message: "Capability not granted." },
+              });
+              return;
+            }
+            try {
+              const result = await dispatchRequest(data);
+              send({ ...reply, ok: true, result });
+            } catch (err) {
+              send({
+                ...reply,
+                ok: false,
+                error: {
+                  code: (err && err.code) || "SERVICE_ERROR",
+                  message: (err && err.message) || "Local shell request failed.",
+                },
+              });
+            }
           }
         }
-      });
 
-      appendLog("shell", { status: "ready", gameSlug });
+        window.addEventListener("message", (event) => {
+          void handleMessage(event);
+        });
+
+        pauseBtn && pauseBtn.addEventListener("click", () => {
+          shellPaused = !shellPaused;
+          sendControl({ type: shellPaused ? "game.pause" : "game.resume" });
+          updateUi();
+        });
+
+        muteBtn && muteBtn.addEventListener("click", () => {
+          muted = !muted;
+          sendControl({ type: "game.audioMute", muted });
+          updateUi();
+        });
+
+        authBtn && authBtn.addEventListener("click", () => {
+          signedIn = !signedIn;
+          appendLog("shell.auth", { signedIn });
+          updateUi();
+        });
+
+        adResetBtn && adResetBtn.addEventListener("click", () => {
+          lastAdAt = 0;
+          appendLog("shell.ads", { cooldownReset: true });
+        });
+
+        clearLogBtn && clearLogBtn.addEventListener("click", () => {
+          if (logEl) logEl.innerHTML = "";
+        });
+
+        updateUi();
+        appendLog("shell", { status: "ready", protocolVersion: CONFIG.protocolVersion, gameSlug: CONFIG.gameSlug });
+      })();
     </script>
   </body>
 </html>
@@ -123,7 +597,9 @@ export function renderLocalShellHtml(params: {
 export async function createLocalShellServer(params: {
   gameName: string;
   gameSlug: string;
+  gameId?: string;
   gameUrl: string;
+  leaderboards?: LeaderboardDefinition[];
   port: number;
   host?: string;
 }): Promise<LocalShellServer> {
@@ -131,13 +607,21 @@ export async function createLocalShellServer(params: {
   const html = renderLocalShellHtml({
     gameName: params.gameName,
     gameSlug: params.gameSlug,
+    gameId: params.gameId,
     gameUrl: params.gameUrl,
+    leaderboards: params.leaderboards,
   });
 
   const server = http.createServer((req, res) => {
     if (req.url === "/health") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, gameUrl: params.gameUrl }));
+      res.end(
+        JSON.stringify({
+          ok: true,
+          protocolVersion: PROTOCOL_VERSION,
+          gameUrl: params.gameUrl,
+        })
+      );
       return;
     }
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -195,12 +679,9 @@ export async function runDev(options: DevOptions = {}): Promise<void> {
   }
 
   if (!devScript) {
-    throw new CliError(
-      'No "dev" script found in package.json.',
-      {
-        hint: 'Add a `"dev": "vite"` script to package.json or run `jumby init` in a new directory.',
-      }
-    );
+    throw new CliError('No "dev" script found in package.json.', {
+      hint: 'Add a `"dev": "vite"` script to package.json or run `jumby init` in a new directory.',
+    });
   }
 
   const gameUrl = `http://${host}:${port}`;
@@ -210,7 +691,9 @@ export async function runDev(options: DevOptions = {}): Promise<void> {
     shellServer = await createLocalShellServer({
       gameName: config.name,
       gameSlug: config.slug,
+      gameId: config.gameId,
       gameUrl,
+      leaderboards: config.leaderboards,
       port: shellPort,
       host,
     });
@@ -219,17 +702,21 @@ export async function runDev(options: DevOptions = {}): Promise<void> {
 
   logInfo(`Starting game dev server on ${pc.underline(gameUrl)}...`);
 
-  const child = spawn("npm", ["run", "dev", "--", "--port", String(port), "--host", host], {
-    cwd: projectDir,
-    stdio: "inherit",
-    shell: process.platform === "win32",
-    env: {
-      ...process.env,
-      JUMBY_LOCAL_DEV: "1",
-      JUMBY_GAME_SLUG: config.slug,
-      JUMBY_SHELL_URL: shellServer?.url ?? "",
-    },
-  });
+  const child = spawn(
+    "npm",
+    ["run", "dev", "--", "--port", String(port), "--host", host],
+    {
+      cwd: projectDir,
+      stdio: "inherit",
+      shell: process.platform === "win32",
+      env: {
+        ...process.env,
+        JUMBY_LOCAL_DEV: "1",
+        JUMBY_GAME_SLUG: config.slug,
+        JUMBY_SHELL_URL: shellServer?.url ?? "",
+      },
+    }
+  );
 
   const cleanup = async (): Promise<void> => {
     if (!child.killed) {
