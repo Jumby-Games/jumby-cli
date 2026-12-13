@@ -317,7 +317,11 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     expect(initReply.capabilities).toContain("leaderboards.submitScore");
     const sessionId = initReply.session.sessionId;
 
-    // 3. Strict lifecycle transitions
+    // 3. Loading screen hooks + strict lifecycle transitions
+    await postFromGame({ ...env, type: "sdk.lifecycle", sessionId, event: { type: "game.loadingStart" } });
+    await postFromGame({ ...env, type: "sdk.lifecycle", sessionId, event: { type: "game.loadingProgress", progress: 0.5 } });
+    await postFromGame({ ...env, type: "sdk.lifecycle", sessionId, event: { type: "game.loadingFinished" } });
+    expect(getEl("phase-badge").textContent).toBe("loading");
     await postFromGame({ ...env, type: "sdk.lifecycle", sessionId, event: { type: "game.ready" } });
     expect(getEl("phase-badge").textContent).toBe("ready");
     await postFromGame({ ...env, type: "sdk.lifecycle", sessionId, event: { type: "game.start" } });

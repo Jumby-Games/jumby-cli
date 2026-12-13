@@ -1,5 +1,6 @@
 import type { AuthUser } from "./auth.js";
 import { normalizeApiUrl } from "./auth.js";
+import type { SplashConfig } from "./config.js";
 
 export type FetchLike = typeof fetch;
 
@@ -36,11 +37,23 @@ export interface DeviceAuthPollResponse {
   user?: AuthUser;
 }
 
+export interface GameMetadataPatch {
+  description?: string | null;
+  category?: string | null;
+  tags?: string[];
+  splash?: SplashConfig | null;
+}
+
 export interface GameRecord {
   id: string;
   creatorId?: string;
   name: string;
   slug: string;
+  description?: string | null;
+  category?: string | null;
+  tags?: string[];
+  coverImage?: string | null;
+  splash?: SplashConfig | null;
   createdAt?: string;
 }
 
@@ -220,6 +233,74 @@ export class JumbyApiClient {
 
   async createGame(input: { name: string; slug: string }): Promise<GameRecord> {
     return this.requestJson<GameRecord>("POST", "/v1/games", input);
+  }
+
+  async updateGameMetadata(
+    gameId: string,
+    metadata: GameMetadataPatch
+  ): Promise<GameRecord> {
+    return this.requestJson<GameRecord>(
+      "PATCH",
+      `/v1/games/${encodeURIComponent(gameId)}`,
+      metadata
+    );
+  }
+
+  async uploadGameCover(
+    gameId: string,
+    body: Buffer,
+    contentType: string
+  ): Promise<GameRecord> {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "Content-Type": contentType,
+      "Content-Length": String(body.byteLength),
+      "User-Agent": "@jumby/cli/0.1.0",
+    };
+    if (this.token) {
+      headers.Authorization = `Bearer ${this.token}`;
+    }
+
+    const url = `${this.apiUrl}/v1/games/${encodeURIComponent(gameId)}/cover`;
+    let response: Response;
+    try {
+      response = await this.fetchFn(url, {
+        method: "PUT",
+        headers,
+        body,
+      });
+    } catch (err) {
+      throw new JumbyApiError(
+        `Unable to reach Jumby API at ${this.apiUrl}: ${(err as Error).message}`,
+        0,
+        "NETWORK_ERROR"
+      );
+    }
+
+    const text = await response.text();
+    let parsed: unknown = undefined;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = text;
+      }
+    }
+
+    if (!response.ok) {
+      const obj =
+        parsed && typeof parsed === "object"
+          ? (parsed as Record<string, unknown>)
+          : undefined;
+      const message =
+        (typeof obj?.message === "string" && obj.message) ||
+        (typeof obj?.error === "string" && obj.error) ||
+        `Cover upload failed (${response.status} ${response.statusText})`;
+      const code = typeof obj?.code === "string" ? obj.code : undefined;
+      throw new JumbyApiError(message, response.status, code, parsed);
+    }
+
+    return parsed as GameRecord;
   }
 
   async requestArtifactUploads(

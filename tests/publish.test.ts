@@ -256,6 +256,104 @@ describe("jumby publish", () => {
     expect(res.playUrl).toBeUndefined();
   });
 
+  it("syncs description, category, tags, and splash via PATCH /v1/games/:id when configured", async () => {
+    const dir = await makeValidProject();
+    process.env.JUMBY_TOKEN = "pub-token-abc";
+
+    const cfgPath = path.join(dir, "jumby.config.json");
+    const cfg = JSON.parse(await readFile(cfgPath, "utf8")) as Record<string, unknown>;
+    cfg.gameId = GAME_UUID;
+    cfg.description = "Neon arcade shooter";
+    cfg.category = "arcade";
+    cfg.tags = ["shooter", "neon"];
+    cfg.splash = {
+      mode: "platform",
+      backgroundColor: "#112233",
+      accentColor: "#44CC88",
+      showCover: true,
+    };
+    await writeFile(cfgPath, JSON.stringify(cfg, null, 2));
+
+    let patchedBody: unknown;
+    const trace: string[] = [];
+
+    const mockFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      trace.push(`${method} ${url}`);
+
+      if (
+        url === `https://api.test.jumby.gg/v1/games/${GAME_UUID}` &&
+        method === "PATCH"
+      ) {
+        patchedBody = JSON.parse(String(init?.body));
+        return jsonResponse({
+          id: GAME_UUID,
+          name: "Publishable Game",
+          slug: "publishable-game",
+        });
+      }
+      if (url.endsWith(`/v1/games/${GAME_UUID}/artifacts`)) {
+        return jsonResponse(
+          {
+            buildId: BUILD_UUID,
+            uploads: [
+              {
+                path: "assets/main.js",
+                url: `https://r2.signed.example/artifacts/${GAME_UUID}/${BUILD_UUID}/assets/main.js`,
+              },
+              {
+                path: "index.html",
+                url: `https://r2.signed.example/artifacts/${GAME_UUID}/${BUILD_UUID}/index.html`,
+              },
+            ],
+            headers: { "If-None-Match": "*" },
+          },
+          201
+        );
+      }
+      if (url.startsWith("https://r2.signed.example/artifacts/")) {
+        return new Response(null, { status: 200 });
+      }
+      if (url.endsWith(`/v1/games/${GAME_UUID}/builds`)) {
+        return jsonResponse(
+          { id: BUILD_UUID, gameId: GAME_UUID, status: "uploaded" },
+          201
+        );
+      }
+      if (url.endsWith(`/v1/builds/${BUILD_UUID}`) && method === "PATCH") {
+        const body = JSON.parse(String(init?.body)) as { status: string };
+        return jsonResponse({
+          id: BUILD_UUID,
+          gameId: GAME_UUID,
+          status: body.status,
+        });
+      }
+      return jsonResponse({ error: "Unexpected URL" }, 404);
+    };
+
+    const res = await runPublish({
+      cwd: dir,
+      apiUrl: "https://api.test.jumby.gg",
+      skipBuild: true,
+      fetchFn: mockFetch,
+    });
+
+    expect(res.status).toBe("published");
+    expect(patchedBody).toEqual({
+      description: "Neon arcade shooter",
+      category: "arcade",
+      tags: ["shooter", "neon"],
+      splash: {
+        mode: "platform",
+        backgroundColor: "#112233",
+        accentColor: "#44cc88",
+        showCover: true,
+      },
+    });
+    expect(trace[0]).toBe(`PATCH https://api.test.jumby.gg/v1/games/${GAME_UUID}`);
+  });
+
   it("aborts publish if local validation fails", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "jumby-cli-pub-fail-"));
     tempDirs.push(dir);

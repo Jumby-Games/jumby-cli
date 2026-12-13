@@ -9,6 +9,23 @@ import {
 
 const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const LEADERBOARD_ID_REGEX = /^[a-z0-9][a-z0-9_-]*$/;
+const HEX_COLOR_REGEX = /^#[0-9a-f]{6}$/i;
+
+const hexColorSchema = z
+  .string()
+  .regex(HEX_COLOR_REGEX, "Color must be a 6-digit hex value like #1a2b3c")
+  .transform((color) => color.toLowerCase());
+
+export const splashConfigSchema = z
+  .object({
+    mode: z.enum(["platform", "custom"]).optional(),
+    backgroundColor: hexColorSchema.optional(),
+    accentColor: hexColorSchema.optional(),
+    showCover: z.boolean().optional(),
+  })
+  .strict();
+
+export type SplashConfig = z.infer<typeof splashConfigSchema>;
 
 export const leaderboardDefinitionSchema = z.object({
   id: z
@@ -40,18 +57,41 @@ export const jumbyConfigSchema = z
       .string()
       .trim()
       .min(1, "Game name must not be empty")
-      .max(100, "Game name must be 100 characters or fewer"),
+      .max(120, "Game name must be 120 characters or fewer"),
     slug: z
       .string()
       .trim()
       .min(2, "Game slug must be at least 2 characters")
-      .max(64, "Game slug must be 64 characters or fewer")
+      .max(80, "Game slug must be 80 characters or fewer")
       .regex(
         SLUG_REGEX,
         "Game slug must be lowercase kebab-case (letters, numbers, and hyphens)"
       ),
     gameId: z.string().trim().min(1).optional(),
-    description: z.string().trim().max(500).optional(),
+    description: z
+      .string()
+      .trim()
+      .min(1, "Description must not be empty")
+      .max(1000, "Description must be 1000 characters or fewer")
+      .optional(),
+    category: z
+      .string()
+      .trim()
+      .min(1, "Category must not be empty")
+      .max(40, "Category must be 40 characters or fewer")
+      .optional(),
+    tags: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1, "Tag must not be empty")
+          .max(24, "Tag must be 24 characters or fewer")
+      )
+      .max(10, "At most 10 tags are allowed")
+      .transform((tags) => [...new Set(tags)])
+      .optional(),
+    splash: splashConfigSchema.optional(),
     engine: z.string().trim().min(1).default("custom"),
     entry: z
       .string()

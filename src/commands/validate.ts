@@ -1,9 +1,10 @@
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import pc from "picocolors";
 import {
   DEFAULT_MAX_BUNDLE_SIZE_BYTES,
   MAX_ARTIFACT_FILE_COUNT,
+  MAX_COVER_SIZE_BYTES,
   MAX_FILE_COUNT,
   MAX_SINGLE_FILE_SIZE_BYTES,
   PLATFORM_MAX_BUNDLE_SIZE_BYTES,
@@ -146,13 +147,15 @@ async function inspectSdkIntegration(
         hasInitializeCall = true;
       }
       if (
-        /\b(?:jumby|sdk)\.(ready|start|pause|resume|over|restart|report)\s*\(/.test(
+        /\b(?:jumby|sdk)\.(loadingStart|loadingProgress|loadingFinished|ready|start|pause|resume|over|restart|report)\s*\(/.test(
           content
         ) ||
         /lifecycle\.(ready|start|pause|resume|over|restart)\s*\(/.test(
           content
         ) ||
-        /["']game\.(ready|start)["']/.test(content)
+        /["']game\.(loadingStart|loadingProgress|loadingFinished|ready|start)["']/.test(
+          content
+        )
       ) {
         hasLifecycleCall = true;
       }
@@ -487,6 +490,16 @@ export async function runValidate(
             message: `Configured ${asset.label} asset "${asset.value}" uses unsupported format "${ext || "(none)"}".`,
             hint: "Use .png, .jpg, .jpeg, or .webp images.",
           });
+        } else if (asset.label === "cover") {
+          const info = await stat(absAsset);
+          if (info.size > MAX_COVER_SIZE_BYTES) {
+            issues.push({
+              code: "COVER_TOO_LARGE",
+              severity: "error",
+              message: `Configured cover asset "${asset.value}" (${formatBytes(info.size)}) exceeds the ${formatBytes(MAX_COVER_SIZE_BYTES)} limit.`,
+              hint: "Compress the cover image to 5 MB or smaller.",
+            });
+          }
         }
       }
     }

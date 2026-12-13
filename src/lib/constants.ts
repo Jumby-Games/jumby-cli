@@ -15,6 +15,7 @@ export const DEFAULT_SDK_VERSION = "^1.0.0";
 export const DEFAULT_MAX_BUNDLE_SIZE_BYTES = 50 * 1024 * 1024;
 export const PLATFORM_MAX_BUNDLE_SIZE_BYTES = 100 * 1024 * 1024;
 export const MAX_SINGLE_FILE_SIZE_BYTES = 25 * 1024 * 1024;
+export const MAX_COVER_SIZE_BYTES = 5 * 1024 * 1024;
 export const MAX_FILE_COUNT = 1000;
 export const MAX_ARTIFACT_FILE_COUNT = 250;
 

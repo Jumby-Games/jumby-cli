@@ -98,6 +98,76 @@ describe("config", () => {
     expect(loaded.errors[0]).toContain("Missing jumby.config.json");
   });
 
+  it("validates splash config and metadata fields (description, category, tags) matching jumby-core", async () => {
+    const dir = await makeTempDir();
+    await writeFile(
+      path.join(dir, "jumby.config.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        name: "Splash Game",
+        slug: "splash-game",
+        description: "  An awesome arcade game.  ",
+        category: "arcade",
+        tags: ["action", "retro", "action"],
+        splash: {
+          mode: "custom",
+          backgroundColor: "#1A2B3C",
+          accentColor: "#FF00AA",
+          showCover: false,
+        },
+        engine: "custom",
+        entry: "dist/index.html",
+        sdk: { package: "@jumby/game-sdk", version: "^1.0.0" },
+        build: { command: "npm run build", output: "dist" },
+      })
+    );
+
+    const loaded = await loadConfig(dir);
+    expect(loaded.errors).toEqual([]);
+    expect(loaded.config?.description).toBe("An awesome arcade game.");
+    expect(loaded.config?.category).toBe("arcade");
+    expect(loaded.config?.tags).toEqual(["action", "retro"]);
+    expect(loaded.config?.splash).toEqual({
+      mode: "custom",
+      backgroundColor: "#1a2b3c",
+      accentColor: "#ff00aa",
+      showCover: false,
+    });
+  });
+
+  it("rejects invalid splash hex colors, mode, unknown keys, and oversized tags/category", async () => {
+    const dir = await makeTempDir();
+    await writeFile(
+      path.join(dir, "jumby.config.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        name: "Bad Splash",
+        slug: "bad-splash",
+        category: "x".repeat(41),
+        tags: Array.from({ length: 11 }, (_, i) => `t${i}`),
+        splash: {
+          mode: "native",
+          backgroundColor: "#fff",
+          accentColor: "blue",
+          extraKey: true,
+        },
+        engine: "custom",
+        entry: "dist/index.html",
+        sdk: { package: "@jumby/game-sdk", version: "^1.0.0" },
+        build: { command: "npm run build", output: "dist" },
+      })
+    );
+
+    const loaded = await loadConfig(dir);
+    expect(loaded.config).toBeUndefined();
+    const joined = loaded.errors.join("\n");
+    expect(joined).toContain("splash.mode");
+    expect(joined).toContain("splash.backgroundColor");
+    expect(joined).toContain("splash.accentColor");
+    expect(joined).toContain("category");
+    expect(joined).toContain("tags");
+  });
+
   it("reports schema errors for invalid config values", async () => {
     const dir = await makeTempDir();
     await writeFile(
