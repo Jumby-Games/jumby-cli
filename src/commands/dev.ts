@@ -167,6 +167,7 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
 
         let sessionId = null;
         let phase = "loading";
+        let loadState = "idle";
         let lastLifecycle = null;
         let shellPaused = false;
         let muted = false;
@@ -478,6 +479,7 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
                 ? crypto.randomUUID()
                 : "local-" + Date.now();
             phase = "loading";
+            loadState = "idle";
             lastLifecycle = null;
             shellPaused = false;
             const profile = currentProfile();
@@ -502,6 +504,43 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
 
           if (data.type === "sdk.lifecycle") {
             const ev = data.event;
+            if (ev.type === "game.loadingStart") {
+              if (loadState !== "idle") {
+                appendLog("sdk.lifecycle.invalid", { event: ev, loadState }, true);
+                return;
+              }
+              loadState = "loading";
+              lastLifecycle = ev.type;
+              appendLog("sdk.lifecycle", ev);
+              updateUi();
+              return;
+            }
+            if (ev.type === "game.loadingProgress") {
+              const validProgress =
+                typeof ev.progress === "number" &&
+                Number.isFinite(ev.progress) &&
+                ev.progress >= 0 &&
+                ev.progress <= 1;
+              if (loadState !== "loading" || !validProgress) {
+                appendLog("sdk.lifecycle.invalid", { event: ev, loadState }, true);
+                return;
+              }
+              lastLifecycle = ev.type;
+              appendLog("sdk.lifecycle", ev);
+              updateUi();
+              return;
+            }
+            if (ev.type === "game.loadingFinished") {
+              if (loadState !== "loading") {
+                appendLog("sdk.lifecycle.invalid", { event: ev, loadState }, true);
+                return;
+              }
+              loadState = "idle";
+              lastLifecycle = ev.type;
+              appendLog("sdk.lifecycle", ev);
+              updateUi();
+              return;
+            }
             const next =
               ev.type === "game.error"
                 ? "error"

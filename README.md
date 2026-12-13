@@ -68,7 +68,7 @@ Runs `build.command` from `jumby.config.json` and verifies `build.output` and `e
 jumby publish [--dry-run] [--skip-build] [--draft] [--archive] [--version <semver>] [--json]
 ```
 
-Runs `build` and local `validate` checks, ensures the game exists (`POST /v1/games`), uploads build artifacts directly to R2 via signed URLs (`POST /v1/games/:gameId/artifacts`, with automatic ZIP fallback via `POST /v1/games/:gameId/uploads`), registers the build (`POST /v1/games/:gameId/builds`), and advances build state (`uploaded` -> `validating` -> `published` via `PATCH /v1/builds/:buildId`).
+Runs `build` and local `validate` checks, ensures the game exists (`POST /v1/games`), syncs configured metadata and `splash` settings (`PATCH /v1/games/:gameId`) and cover image (`PUT /v1/games/:gameId/cover`), uploads build artifacts directly to R2 via signed URLs (`POST /v1/games/:gameId/artifacts`, with automatic ZIP fallback via `POST /v1/games/:gameId/uploads`), registers the build (`POST /v1/games/:gameId/builds`), and advances build state (`uploaded` -> `validating` -> `published` via `PATCH /v1/builds/:buildId`).
 
 ## `jumby.config.json`
 
@@ -77,6 +77,15 @@ Runs `build` and local `validate` checks, ensures the game exists (`POST /v1/gam
   "schemaVersion": 1,
   "name": "My Game",
   "slug": "my-game",
+  "description": "Fast-paced arcade runner.",
+  "category": "arcade",
+  "tags": ["runner", "endless"],
+  "splash": {
+    "mode": "platform",
+    "backgroundColor": "#101828",
+    "accentColor": "#22c55e",
+    "showCover": true
+  },
   "engine": "custom",
   "entry": "dist/index.html",
   "sdk": {

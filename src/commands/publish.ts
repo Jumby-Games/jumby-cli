@@ -7,6 +7,7 @@ import {
   JumbyApiError,
   type BuildState,
   type FetchLike,
+  type GameMetadataPatch,
 } from "../lib/api-client.js";
 import { resolveAuth } from "../lib/auth.js";
 import { loadConfig, writeConfig } from "../lib/config.js";
@@ -161,6 +162,47 @@ export async function runPublish(
     gameId = created.id;
     config = { ...config, gameId };
     await writeConfig(projectDir, config);
+  }
+
+  // Step 4b: Sync optional game metadata (description, category, tags, splash) via PATCH /v1/games/:gameId
+  const metadataPatch: GameMetadataPatch = {};
+  if (config.description !== undefined) {
+    metadataPatch.description = config.description;
+  }
+  if (config.category !== undefined) {
+    metadataPatch.category = config.category;
+  }
+  if (config.tags !== undefined) {
+    metadataPatch.tags = config.tags;
+  }
+  if (config.splash !== undefined) {
+    metadataPatch.splash = config.splash;
+  }
+  if (Object.keys(metadataPatch).length > 0) {
+    if (!options.json) {
+      logInfo("Updating game metadata on Jumby...");
+    }
+    await client.updateGameMetadata(gameId, metadataPatch);
+  }
+
+  // Step 4c: Upload configured cover image via PUT /v1/games/:gameId/cover if present
+  if (config.assets?.cover) {
+    const coverPath = path.resolve(projectDir, config.assets.cover);
+    const coverBytes = await readFile(coverPath);
+    if (!options.json) {
+      logInfo(`Uploading cover image "${config.assets.cover}"...`);
+    }
+    try {
+      await client.uploadGameCover(
+        gameId,
+        coverBytes,
+        contentTypeForPath(config.assets.cover)
+      );
+    } catch (err) {
+      if (!(err instanceof JumbyApiError && err.status === 503)) {
+        throw err;
+      }
+    }
   }
 
   // Step 5: Upload directly to R2 via jumby-core signed URL endpoints
