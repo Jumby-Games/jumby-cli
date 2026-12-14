@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import path from "node:path";
 import pc from "picocolors";
 import { loadConfig, type LeaderboardDefinition } from "../lib/config.js";
@@ -739,6 +739,12 @@ export async function createLocalShellServer(params: {
     })();
   });
 
+  const sockets = new Set<Socket>();
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+
   server.on("upgrade", (req, socket, head) => {
     if (!hub.handleUpgrade(req, socket, head)) {
       socket.destroy();
@@ -758,7 +764,12 @@ export async function createLocalShellServer(params: {
     close: () =>
       new Promise<void>((resolve, reject) => {
         hub.close();
+        for (const socket of sockets) {
+          socket.destroy();
+        }
+        sockets.clear();
         server.close((err) => (err ? reject(err) : resolve()));
+        server.closeAllConnections?.();
       }),
   };
 }

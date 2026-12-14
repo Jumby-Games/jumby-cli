@@ -1,6 +1,9 @@
+import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import type { Duplex } from "node:stream";
 import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { runBuild } from "../src/commands/build.js";
@@ -570,14 +573,90 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
       expect(joined.ok).toBe(true);
       expect(joined.result.roomId).toBe(created.result.roomId);
 
-      const openSocket = (wsUrl: string, token: string) => {
+      const openSocket = async (wsUrl: string, token: string) => {
         const frames: Array<Record<string, unknown>> = [];
         const waiters: Array<() => void> = [];
-        const ws = new WebSocket(`${wsUrl}?token=${encodeURIComponent(token)}`);
-        ws.addEventListener("message", (ev) => {
-          frames.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
-          while (waiters.length > 0) waiters.shift()?.();
-        });
+        const parsed = new URL(`${wsUrl}?token=${encodeURIComponent(token)}`);
+        const socket = await new Promise<Duplex>(
+          (resolve, reject) => {
+            const req = http.request({
+              agent: false,
+              hostname: parsed.hostname,
+              port: Number(parsed.port),
+              path: `${parsed.pathname}${parsed.search}`,
+              headers: {
+                Connection: "Upgrade",
+                Upgrade: "websocket",
+                "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+                "Sec-WebSocket-Version": "13",
+              },
+            });
+            req.once("upgrade", (_res, sock, head) => {
+              let buf = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
+              const drain = () => {
+                while (buf.length >= 2) {
+                  const opcode = buf[0]! & 0x0f;
+                  let len = buf[1]! & 0x7f;
+                  let offset = 2;
+                  if (len === 126) {
+                    if (buf.length < 4) return;
+                    len = buf.readUInt16BE(2);
+                    offset = 4;
+                  } else if (len === 127) {
+                    if (buf.length < 10) return;
+                    len = Number(buf.readBigUInt64BE(2));
+                    offset = 10;
+                  }
+                  if (buf.length < offset + len) return;
+                  const payload = buf.subarray(offset, offset + len);
+                  buf = buf.subarray(offset + len);
+                  if (opcode === 0x1) {
+                    frames.push(
+                      JSON.parse(payload.toString("utf8")) as Record<
+                        string,
+                        unknown
+                      >
+                    );
+                    while (waiters.length > 0) waiters.shift()?.();
+                  }
+                }
+              };
+              sock.on("data", (chunk: Buffer) => {
+                buf = Buffer.concat([buf, chunk]);
+                drain();
+              });
+              drain();
+              resolve(sock);
+            });
+            req.once("error", reject);
+            req.end();
+          }
+        );
+
+        const send = (text: string) => {
+          const payload = Buffer.from(text, "utf8");
+          const mask = randomBytes(4);
+          const masked = Buffer.alloc(payload.length);
+          for (let i = 0; i < payload.length; i += 1) {
+            masked[i] = payload[i]! ^ mask[i % 4]!;
+          }
+          const header =
+            payload.length < 126
+              ? Buffer.from([0x81, 0x80 | payload.length])
+              : (() => {
+                  const h = Buffer.alloc(4);
+                  h[0] = 0x81;
+                  h[1] = 0x80 | 126;
+                  h.writeUInt16BE(payload.length, 2);
+                  return h;
+                })();
+          socket.write(Buffer.concat([header, mask, masked]));
+        };
+
+        const close = () => {
+          socket.destroy();
+        };
+
         const waitFor = async (
           pred: (frame: Record<string, unknown>) => boolean
         ): Promise<Record<string, unknown>> => {
@@ -595,15 +674,15 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
           }
           throw new Error(`Timed out waiting for frame; got ${JSON.stringify(frames)}`);
         };
-        return { ws, frames, waitFor };
+        return { ws: { send, close }, frames, waitFor };
       };
 
-      const peer1 = openSocket(created.result.wsUrl, created.result.token);
+      const peer1 = await openSocket(created.result.wsUrl, created.result.token);
       const welcome1 = await peer1.waitFor((f) => f.type === "welcome");
       expect(welcome1.selfId).toBe("p1");
       expect(welcome1.hostId).toBe("p1");
 
-      const peer2 = openSocket(joined.result.wsUrl, joined.result.token);
+      const peer2 = await openSocket(joined.result.wsUrl, joined.result.token);
       const welcome2 = await peer2.waitFor((f) => f.type === "welcome");
       expect(welcome2.selfId).toBe("p2");
       expect(welcome2.hostId).toBe("p1");
