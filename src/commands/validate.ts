@@ -78,7 +78,15 @@ export function isValidArtifactPath(relativePath: string): boolean {
 
 export function isV1SdkVersionRange(versionRange: string): boolean {
   const trimmed = versionRange.trim();
-  if (trimmed.startsWith("workspace:") || trimmed === "latest") {
+  if (
+    trimmed.startsWith("workspace:") ||
+    trimmed.startsWith("file:") ||
+    trimmed.startsWith("link:") ||
+    trimmed.startsWith("github:") ||
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("https://") ||
+    trimmed === "latest"
+  ) {
     return true;
   }
   const match = trimmed.match(/(\d+)\.\d+\.\d+/);

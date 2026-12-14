@@ -174,7 +174,9 @@ describe("jumby publish", () => {
     expect(res.gameId).toBe(GAME_UUID);
     expect(res.buildId).toBe(BUILD_UUID);
     expect(res.status).toBe("published");
-    expect(res.playUrl).toBe("https://jumby.gg/games/publishable-game");
+    expect(res.playUrl).toBe(
+      "https://jumby-web.spryntworks-support.workers.dev/games/publishable-game"
+    );
 
     // gameId persisted to jumby.config.json
     const savedConfig = JSON.parse(

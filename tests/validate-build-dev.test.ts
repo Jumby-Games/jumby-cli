@@ -501,4 +501,140 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
       result: { rank: 1, score: 31 },
     });
   });
+
+  it("emulates local multiplayer rooms over HTTP and WebSocket in the local shell server", async () => {
+    const server = await createLocalShellServer({
+      gameName: "MP Test",
+      gameSlug: "mp-test",
+      gameUrl: "http://127.0.0.1:5173",
+      port: 0,
+    });
+
+    try {
+      const createRes = await fetch(
+        `${server.url}/__jumby/multiplayer/createRoom`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            params: { maxPlayers: 4, isPublic: true, metadata: { mode: "arena" } },
+            player: { id: "p1", displayName: "Alice", avatarUrl: null },
+          }),
+        }
+      );
+      const created = (await createRes.json()) as {
+        ok: boolean;
+        result: {
+          roomId: string;
+          code: string;
+          wsUrl: string;
+          token: string;
+          shareUrl: string;
+          playerId: string;
+        };
+      };
+      expect(created.ok).toBe(true);
+      expect(created.result.code).toHaveLength(6);
+      expect(created.result.playerId).toBe("p1");
+
+      const listRes = await fetch(`${server.url}/__jumby/multiplayer/listRooms`);
+      const listed = (await listRes.json()) as {
+        ok: boolean;
+        result: { rooms: Array<{ code: string; maxPlayers: number }> };
+      };
+      expect(listed.ok).toBe(true);
+      expect(listed.result.rooms).toHaveLength(1);
+      expect(listed.result.rooms[0]?.code).toBe(created.result.code);
+
+      const joinRes = await fetch(
+        `${server.url}/__jumby/multiplayer/joinRoom`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            params: { codeOrRoomId: created.result.code },
+            player: { id: "p2", displayName: "Bob", avatarUrl: null },
+          }),
+        }
+      );
+      const joined = (await joinRes.json()) as {
+        ok: boolean;
+        result: {
+          roomId: string;
+          code: string;
+          wsUrl: string;
+          token: string;
+          playerId: string;
+        };
+      };
+      expect(joined.ok).toBe(true);
+      expect(joined.result.roomId).toBe(created.result.roomId);
+
+      const openSocket = (wsUrl: string, token: string) => {
+        const frames: Array<Record<string, unknown>> = [];
+        const waiters: Array<() => void> = [];
+        const ws = new WebSocket(`${wsUrl}?token=${encodeURIComponent(token)}`);
+        ws.addEventListener("message", (ev) => {
+          frames.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+          while (waiters.length > 0) waiters.shift()?.();
+        });
+        const waitFor = async (
+          pred: (frame: Record<string, unknown>) => boolean
+        ): Promise<Record<string, unknown>> => {
+          const deadline = Date.now() + 3000;
+          while (Date.now() < deadline) {
+            const found = frames.find(pred);
+            if (found) return found;
+            await new Promise<void>((resolve) => {
+              const t = setTimeout(resolve, 100);
+              waiters.push(() => {
+                clearTimeout(t);
+                resolve();
+              });
+            });
+          }
+          throw new Error(`Timed out waiting for frame; got ${JSON.stringify(frames)}`);
+        };
+        return { ws, frames, waitFor };
+      };
+
+      const peer1 = openSocket(created.result.wsUrl, created.result.token);
+      const welcome1 = await peer1.waitFor((f) => f.type === "welcome");
+      expect(welcome1.selfId).toBe("p1");
+      expect(welcome1.hostId).toBe("p1");
+
+      const peer2 = openSocket(joined.result.wsUrl, joined.result.token);
+      const welcome2 = await peer2.waitFor((f) => f.type === "welcome");
+      expect(welcome2.selfId).toBe("p2");
+      expect(welcome2.hostId).toBe("p1");
+      expect(welcome2.players).toHaveLength(2);
+
+      // Message relay from p1 -> p2
+      peer1.ws.send(
+        JSON.stringify({ type: "send", event: "ping", payload: { n: 42 } })
+      );
+      const msg2 = await peer2.waitFor(
+        (f) => f.type === "message" && f.event === "ping"
+      );
+      expect(msg2).toMatchObject({ fromId: "p1", payload: { n: 42 } });
+
+      // Room state update broadcast to both peers
+      peer1.ws.send(
+        JSON.stringify({ type: "set_state", patch: { round: 2 } })
+      );
+      const state2 = await peer2.waitFor((f) => f.type === "state_changed");
+      expect(state2.state).toEqual({ round: 2 });
+
+      // Host handoff when p1 disconnects
+      peer1.ws.close();
+      const hostChanged = await peer2.waitFor(
+        (f) => f.type === "host_changed"
+      );
+      expect(hostChanged.hostId).toBe("p2");
+
+      peer2.ws.close();
+    } finally {
+      await server.close();
+    }
+  });
 });

@@ -1,6 +1,9 @@
-export const DEFAULT_API_URL = "https://api.jumby.gg";
-export const DEFAULT_STUDIO_URL = "https://studio.jumby.gg";
-export const DEFAULT_PLAY_BASE_URL = "https://jumby.gg/games";
+export const DEFAULT_API_URL =
+  "https://jumby-api.spryntworks-support.workers.dev";
+export const DEFAULT_STUDIO_URL =
+  "https://jumby-web.spryntworks-support.workers.dev/studio";
+export const DEFAULT_PLAY_BASE_URL =
+  "https://jumby-web.spryntworks-support.workers.dev/games";
 
 export const CONFIG_FILENAME = "jumby.config.json";
 export const CREDENTIALS_FILENAME = "credentials.json";
@@ -34,6 +37,8 @@ export const SUPPORTED_TEMPLATES = [
   "react",
   "phaser",
   "pixi",
+  "three",
+  "multiplayer",
 ] as const;
 
 export type SupportedTemplate = (typeof SUPPORTED_TEMPLATES)[number];
