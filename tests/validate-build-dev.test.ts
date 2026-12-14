@@ -1,6 +1,9 @@
+import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import type { Duplex } from "node:stream";
 import vm from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { runBuild } from "../src/commands/build.js";
@@ -500,5 +503,217 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
       ok: true,
       result: { rank: 1, score: 31 },
     });
+  });
+
+  it("emulates local multiplayer rooms over HTTP and WebSocket in the local shell server", async () => {
+    const server = await createLocalShellServer({
+      gameName: "MP Test",
+      gameSlug: "mp-test",
+      gameUrl: "http://127.0.0.1:5173",
+      port: 0,
+    });
+
+    try {
+      const createRes = await fetch(
+        `${server.url}/__jumby/multiplayer/createRoom`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            params: { maxPlayers: 4, isPublic: true, metadata: { mode: "arena" } },
+            player: { id: "p1", displayName: "Alice", avatarUrl: null },
+          }),
+        }
+      );
+      const created = (await createRes.json()) as {
+        ok: boolean;
+        result: {
+          roomId: string;
+          code: string;
+          wsUrl: string;
+          token: string;
+          shareUrl: string;
+          playerId: string;
+        };
+      };
+      expect(created.ok).toBe(true);
+      expect(created.result.code).toHaveLength(6);
+      expect(created.result.playerId).toBe("p1");
+
+      const listRes = await fetch(`${server.url}/__jumby/multiplayer/listRooms`);
+      const listed = (await listRes.json()) as {
+        ok: boolean;
+        result: { rooms: Array<{ code: string; maxPlayers: number }> };
+      };
+      expect(listed.ok).toBe(true);
+      expect(listed.result.rooms).toHaveLength(1);
+      expect(listed.result.rooms[0]?.code).toBe(created.result.code);
+
+      const joinRes = await fetch(
+        `${server.url}/__jumby/multiplayer/joinRoom`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            params: { codeOrRoomId: created.result.code },
+            player: { id: "p2", displayName: "Bob", avatarUrl: null },
+          }),
+        }
+      );
+      const joined = (await joinRes.json()) as {
+        ok: boolean;
+        result: {
+          roomId: string;
+          code: string;
+          wsUrl: string;
+          token: string;
+          playerId: string;
+        };
+      };
+      expect(joined.ok).toBe(true);
+      expect(joined.result.roomId).toBe(created.result.roomId);
+
+      const openSocket = async (wsUrl: string, token: string) => {
+        const frames: Array<Record<string, unknown>> = [];
+        const waiters: Array<() => void> = [];
+        const parsed = new URL(`${wsUrl}?token=${encodeURIComponent(token)}`);
+        const socket = await new Promise<Duplex>(
+          (resolve, reject) => {
+            const req = http.request({
+              agent: false,
+              hostname: parsed.hostname,
+              port: Number(parsed.port),
+              path: `${parsed.pathname}${parsed.search}`,
+              headers: {
+                Connection: "Upgrade",
+                Upgrade: "websocket",
+                "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+                "Sec-WebSocket-Version": "13",
+              },
+            });
+            req.once("upgrade", (_res, sock, head) => {
+              let buf = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
+              const drain = () => {
+                while (buf.length >= 2) {
+                  const opcode = buf[0]! & 0x0f;
+                  let len = buf[1]! & 0x7f;
+                  let offset = 2;
+                  if (len === 126) {
+                    if (buf.length < 4) return;
+                    len = buf.readUInt16BE(2);
+                    offset = 4;
+                  } else if (len === 127) {
+                    if (buf.length < 10) return;
+                    len = Number(buf.readBigUInt64BE(2));
+                    offset = 10;
+                  }
+                  if (buf.length < offset + len) return;
+                  const payload = buf.subarray(offset, offset + len);
+                  buf = buf.subarray(offset + len);
+                  if (opcode === 0x1) {
+                    frames.push(
+                      JSON.parse(payload.toString("utf8")) as Record<
+                        string,
+                        unknown
+                      >
+                    );
+                    while (waiters.length > 0) waiters.shift()?.();
+                  }
+                }
+              };
+              sock.on("data", (chunk: Buffer) => {
+                buf = Buffer.concat([buf, chunk]);
+                drain();
+              });
+              drain();
+              resolve(sock);
+            });
+            req.once("error", reject);
+            req.end();
+          }
+        );
+
+        const send = (text: string) => {
+          const payload = Buffer.from(text, "utf8");
+          const mask = randomBytes(4);
+          const masked = Buffer.alloc(payload.length);
+          for (let i = 0; i < payload.length; i += 1) {
+            masked[i] = payload[i]! ^ mask[i % 4]!;
+          }
+          const header =
+            payload.length < 126
+              ? Buffer.from([0x81, 0x80 | payload.length])
+              : (() => {
+                  const h = Buffer.alloc(4);
+                  h[0] = 0x81;
+                  h[1] = 0x80 | 126;
+                  h.writeUInt16BE(payload.length, 2);
+                  return h;
+                })();
+          socket.write(Buffer.concat([header, mask, masked]));
+        };
+
+        const close = () => {
+          socket.destroy();
+        };
+
+        const waitFor = async (
+          pred: (frame: Record<string, unknown>) => boolean
+        ): Promise<Record<string, unknown>> => {
+          const deadline = Date.now() + 3000;
+          while (Date.now() < deadline) {
+            const found = frames.find(pred);
+            if (found) return found;
+            await new Promise<void>((resolve) => {
+              const t = setTimeout(resolve, 100);
+              waiters.push(() => {
+                clearTimeout(t);
+                resolve();
+              });
+            });
+          }
+          throw new Error(`Timed out waiting for frame; got ${JSON.stringify(frames)}`);
+        };
+        return { ws: { send, close }, frames, waitFor };
+      };
+
+      const peer1 = await openSocket(created.result.wsUrl, created.result.token);
+      const welcome1 = await peer1.waitFor((f) => f.type === "welcome");
+      expect(welcome1.selfId).toBe("p1");
+      expect(welcome1.hostId).toBe("p1");
+
+      const peer2 = await openSocket(joined.result.wsUrl, joined.result.token);
+      const welcome2 = await peer2.waitFor((f) => f.type === "welcome");
+      expect(welcome2.selfId).toBe("p2");
+      expect(welcome2.hostId).toBe("p1");
+      expect(welcome2.players).toHaveLength(2);
+
+      // Message relay from p1 -> p2
+      peer1.ws.send(
+        JSON.stringify({ type: "send", event: "ping", payload: { n: 42 } })
+      );
+      const msg2 = await peer2.waitFor(
+        (f) => f.type === "message" && f.event === "ping"
+      );
+      expect(msg2).toMatchObject({ fromId: "p1", payload: { n: 42 } });
+
+      // Room state update broadcast to both peers
+      peer1.ws.send(
+        JSON.stringify({ type: "set_state", patch: { round: 2 } })
+      );
+      const state2 = await peer2.waitFor((f) => f.type === "state_changed");
+      expect(state2.state).toEqual({ round: 2 });
+
+      // Host handoff when p1 disconnects
+      peer1.ws.close();
+      const hostChanged = await peer2.waitFor(
+        (f) => f.type === "host_changed"
+      );
+      expect(hostChanged.hostId).toBe("p2");
+
+      peer2.ws.close();
+    } finally {
+      await server.close();
+    }
   });
 });

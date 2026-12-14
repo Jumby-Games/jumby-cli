@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import path from "node:path";
 import pc from "picocolors";
 import { loadConfig, type LeaderboardDefinition } from "../lib/config.js";
@@ -11,6 +11,7 @@ import {
   SDK_MAJOR_VERSION,
 } from "../lib/constants.js";
 import { CliError, logInfo, logSuccess } from "../lib/output.js";
+import { LocalMultiplayerHub } from "../lib/local-multiplayer.js";
 
 export interface LocalShellServer {
   url: string;
@@ -82,6 +83,7 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
         <button id="pause-btn" type="button" disabled>Pause</button>
         <button id="mute-btn" type="button" aria-pressed="false">Mute</button>
         <button id="auth-btn" type="button">Player: Signed In</button>
+        <button id="second-tab-btn" type="button" title="Open a second local shell tab to test multiplayer">Open 2nd Tab</button>
         <a href="${safeUrl}" target="_blank" rel="noreferrer" style="color:#7dd3fc;font-size:0.78rem">Open Game</a>
       </div>
     </header>
@@ -125,6 +127,10 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
           "share.createUrl",
           "share.getParam",
           "leaderboards.getTopScores",
+          "multiplayer.createRoom",
+          "multiplayer.joinRoom",
+          "multiplayer.quickMatch",
+          "multiplayer.listRooms",
         ];
         const ACCOUNT_CAPABILITIES = [
           "save.get",
@@ -151,6 +157,7 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
         const pauseBtn = document.getElementById("pause-btn");
         const muteBtn = document.getElementById("mute-btn");
         const authBtn = document.getElementById("auth-btn");
+        const secondTabBtn = document.getElementById("second-tab-btn");
         const overlay = document.getElementById("shell-overlay");
         const overlayTitle = document.getElementById("overlay-title");
         const overlayActions = document.getElementById("overlay-actions");
@@ -175,11 +182,32 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
         let activeAd = false;
         let lastAdAt = 0;
 
-        const defaultProfile = {
-          playerId: "local_player_1",
-          displayName: "Local Player",
-          avatarUrl: null,
-        };
+        function initLocalPlayerProfile() {
+          try {
+            if (typeof sessionStorage !== "undefined") {
+              let id = sessionStorage.getItem("jumby_local_player_id");
+              if (!id) {
+                const suffix = Math.random().toString(36).slice(2, 6);
+                id = "local_player_" + suffix;
+                sessionStorage.setItem("jumby_local_player_id", id);
+              }
+              return {
+                playerId: id,
+                displayName: "Local Player " + id.slice(-4),
+                avatarUrl: null,
+              };
+            }
+          } catch {
+            // Fall back to default profile when sessionStorage is unavailable.
+          }
+          return {
+            playerId: "local_player_1",
+            displayName: "Local Player",
+            avatarUrl: null,
+          };
+        }
+
+        const defaultProfile = initLocalPlayerProfile();
 
         function currentProfile() {
           return signedIn ? { ...defaultProfile } : null;
@@ -433,6 +461,37 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
               const rows = rankedEntries(params.leaderboardId, params.periodKey);
               return rows.find((r) => r.player.playerId === player.playerId) ?? null;
             }
+            case "multiplayer.createRoom":
+            case "multiplayer.joinRoom":
+            case "multiplayer.quickMatch":
+            case "multiplayer.listRooms": {
+              const op = data.method.slice("multiplayer.".length);
+              const isGet = op === "listRooms";
+              const profile = currentProfile() || defaultProfile;
+              const response = await fetch("/__jumby/multiplayer/" + op, {
+                method: isGet ? "GET" : "POST",
+                headers: isGet ? undefined : { "content-type": "application/json" },
+                body: isGet
+                  ? undefined
+                  : JSON.stringify({
+                      params: data.params || {},
+                      player: {
+                        id: profile.playerId,
+                        displayName: profile.displayName,
+                        avatarUrl: profile.avatarUrl,
+                      },
+                    }),
+              });
+              const payload = await response.json();
+              if (!payload || !payload.ok) {
+                const errInfo = (payload && payload.error) || {};
+                throw Object.assign(
+                  new Error(errInfo.message || "Local multiplayer request failed."),
+                  { code: errInfo.code || "SERVICE_ERROR" }
+                );
+              }
+              return payload.result;
+            }
             default:
               throw Object.assign(new Error("Unsupported method"), { code: "UNSUPPORTED_CAPABILITY" });
           }
@@ -615,6 +674,10 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
           updateUi();
         });
 
+        secondTabBtn && secondTabBtn.addEventListener("click", () => {
+          window.open(window.location.href, "_blank", "noopener");
+        });
+
         adResetBtn && adResetBtn.addEventListener("click", () => {
           lastAdAt = 0;
           appendLog("shell.ads", { cooldownReset: true });
@@ -651,20 +714,41 @@ export async function createLocalShellServer(params: {
     leaderboards: params.leaderboards,
   });
 
+  const hub = new LocalMultiplayerHub();
+
+  let shellOrigin = `http://${host}:${params.port}`;
   const server = http.createServer((req, res) => {
-    if (req.url === "/health") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          ok: true,
-          protocolVersion: PROTOCOL_VERSION,
-          gameUrl: params.gameUrl,
-        })
-      );
-      return;
+    void (async () => {
+      if (await hub.handleHttpRequest(req, res, shellOrigin)) {
+        return;
+      }
+      if (req.url === "/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            protocolVersion: PROTOCOL_VERSION,
+            gameUrl: params.gameUrl,
+            multiplayer: true,
+          })
+        );
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(html);
+    })();
+  });
+
+  const sockets = new Set<Socket>();
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+
+  server.on("upgrade", (req, socket, head) => {
+    if (!hub.handleUpgrade(req, socket, head)) {
+      socket.destroy();
     }
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    res.end(html);
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -673,12 +757,19 @@ export async function createLocalShellServer(params: {
   });
 
   const addr = server.address() as AddressInfo;
+  shellOrigin = `http://${host}:${addr.port}`;
   return {
     port: addr.port,
-    url: `http://${host}:${addr.port}`,
+    url: shellOrigin,
     close: () =>
       new Promise<void>((resolve, reject) => {
+        hub.close();
+        for (const socket of sockets) {
+          socket.destroy();
+        }
+        sockets.clear();
         server.close((err) => (err ? reject(err) : resolve()));
+        server.closeAllConnections?.();
       }),
   };
 }

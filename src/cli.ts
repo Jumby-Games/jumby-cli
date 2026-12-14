@@ -75,6 +75,10 @@ export function createProgram(): Command {
       `Starter template (${SUPPORTED_TEMPLATES.join(", ")})`,
       "minimal"
     )
+    .option(
+      "--sdk-path <path>",
+      "Local path or tarball for @jumby/game-sdk before npm publish (or set JUMBY_SDK_PATH)"
+    )
     .option("-y, --yes", "Accept defaults without prompting (for CI / AI agents)")
     .option("--skip-install", "Skip installing dependencies")
     .option("--force", "Overwrite existing jumby.config.json or non-empty folder")
@@ -89,6 +93,7 @@ export function createProgram(): Command {
         name: opts.name,
         slug: opts.slug,
         template: opts.template,
+        sdkPath: opts.sdkPath,
         yes: opts.yes,
         skipInstall: opts.skipInstall,
         force: opts.force,

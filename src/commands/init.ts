@@ -37,6 +37,7 @@ export interface InitOptions {
   name?: string;
   slug?: string;
   template?: string;
+  sdkPath?: string;
   yes?: boolean;
   skipInstall?: boolean;
   force?: boolean;
@@ -190,11 +191,72 @@ async function promptForValue(
   }
 }
 
+async function resolveSdkSpecifier(
+  sdkPathOption: string | undefined,
+  cwd: string
+): Promise<{
+  specifier: string;
+  protocolSpecifier?: string;
+  isLocal: boolean;
+}> {
+  const raw = (sdkPathOption ?? process.env.JUMBY_SDK_PATH)?.trim();
+  if (!raw) {
+    return { specifier: DEFAULT_SDK_VERSION, isLocal: false };
+  }
+  if (
+    raw.startsWith("file:") ||
+    raw.startsWith("link:") ||
+    raw.startsWith("github:") ||
+    raw.startsWith("http://") ||
+    raw.startsWith("https://")
+  ) {
+    return { specifier: raw, isLocal: true };
+  }
+  const abs = path.resolve(cwd, raw);
+  const repoGameSdk = path.join(abs, "packages", "game-sdk");
+  const repoProtocol = path.join(abs, "packages", "protocol");
+  if (await fileExists(path.join(repoGameSdk, "package.json"))) {
+    const protocolSpecifier = (await fileExists(
+      path.join(repoProtocol, "package.json")
+    ))
+      ? `file:${repoProtocol}`
+      : undefined;
+    return {
+      specifier: `file:${repoGameSdk}`,
+      protocolSpecifier,
+      isLocal: true,
+    };
+  }
+  const siblingProtocol = path.resolve(abs, "..", "protocol");
+  const protocolSpecifier = (await fileExists(
+    path.join(siblingProtocol, "package.json")
+  ))
+    ? `file:${siblingProtocol}`
+    : undefined;
+  return {
+    specifier: `file:${abs}`,
+    protocolSpecifier,
+    isLocal: true,
+  };
+}
+
+function formatPreNpmSdkHint(errorText?: string): string | undefined {
+  if (!errorText) return undefined;
+  if (/404|E404|not found|not in this registry/i.test(errorText)) {
+    return (
+      `If ${SDK_PACKAGE_NAME} is not published to npm yet, pass ` +
+      `--sdk-path <path-to-jumby-sdk/packages/game-sdk> (or set JUMBY_SDK_PATH) to install from a local checkout or tarball.`
+    );
+  }
+  return undefined;
+}
+
 export async function runInit(options: InitOptions = {}): Promise<InitResult> {
   const cwd = options.cwd ? path.resolve(options.cwd) : process.cwd();
   const projectDir = options.targetDir
     ? path.resolve(cwd, options.targetDir)
     : cwd;
+  const sdkRef = await resolveSdkSpecifier(options.sdkPath, cwd);
 
   const templateName = options.template ?? "minimal";
   if (!isSupportedTemplate(templateName)) {
@@ -237,7 +299,9 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
 
     const pm = await detectPackageManager(projectDir, options.packageManager);
     const engine =
-      options.template && options.template !== "minimal"
+      options.template &&
+      options.template !== "minimal" &&
+      options.template !== "multiplayer"
         ? options.template
         : detectEngineFromPackageJson(pkg);
     const buildOutput = detectBuildOutputFromPackageJson(pkg);
@@ -267,7 +331,8 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
     let sdkInstallWarning: string | undefined;
 
     if (!options.skipInstall && !sdkInstalled) {
-      const installArgs = getInstallArgs(pm, [SDK_PACKAGE_NAME]);
+      const targetPkg = sdkRef.isLocal ? sdkRef.specifier : SDK_PACKAGE_NAME;
+      const installArgs = getInstallArgs(pm, [targetPkg]);
       if (!options.json) {
         logInfo(`Installing ${SDK_PACKAGE_NAME} using ${pm}...`);
       }
@@ -300,9 +365,14 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
         logSuccess(`${SDK_PACKAGE_NAME} is installed.`);
       } else if (sdkInstallWarning) {
         logWarn(sdkInstallWarning);
-        logInfo(
-          `Install manually once available: ${pm} ${getInstallArgs(pm, [SDK_PACKAGE_NAME]).join(" ")}`
-        );
+        const preNpmHint = formatPreNpmSdkHint(sdkInstallWarning);
+        if (preNpmHint) {
+          logInfo(preNpmHint);
+        } else {
+          logInfo(
+            `Install manually once available: ${pm} ${getInstallArgs(pm, [SDK_PACKAGE_NAME]).join(" ")}`
+          );
+        }
       }
     }
 
@@ -339,6 +409,8 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
     template: templateName,
     name,
     slug,
+    sdkSpecifier: sdkRef.specifier,
+    protocolSpecifier: sdkRef.protocolSpecifier,
   });
 
   const filesCreated: string[] = [];
@@ -386,6 +458,10 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
     );
     if (sdkInstallWarning) {
       logWarn(sdkInstallWarning);
+      const preNpmHint = formatPreNpmSdkHint(sdkInstallWarning);
+      if (preNpmHint) {
+        logInfo(preNpmHint);
+      }
     }
     const cdStep =
       projectDir !== cwd

@@ -148,4 +148,69 @@ describe("jumby init", () => {
       })
     ).rejects.toThrow('Unknown template "unity"');
   });
+
+  it("supports --template three and --template multiplayer", async () => {
+    const parentDir = await makeTempDir();
+
+    const threeRes = await runInit({
+      cwd: parentDir,
+      targetDir: "three-demo",
+      template: "three",
+      yes: true,
+      skipInstall: true,
+    });
+    expect(threeRes.config.engine).toBe("three");
+    const threePkg = JSON.parse(
+      await readFile(path.join(parentDir, "three-demo/package.json"), "utf8")
+    ) as { dependencies: Record<string, string>; devDependencies: Record<string, string> };
+    expect(threePkg.dependencies).toHaveProperty("three");
+    expect(threePkg.devDependencies).toHaveProperty("@types/three");
+    const threeMain = await readFile(
+      path.join(parentDir, "three-demo/src/main.ts"),
+      "utf8"
+    );
+    expect(threeMain).toContain('import * as THREE from "three"');
+    expect(threeMain).toContain("jumby.initialize");
+    expect(threeMain).toContain("jumby.ready()");
+
+    const mpRes = await runInit({
+      cwd: parentDir,
+      targetDir: "mp-demo",
+      template: "multiplayer",
+      yes: true,
+      skipInstall: true,
+    });
+    expect(mpRes.config.engine).toBe("custom");
+    const mpMain = await readFile(
+      path.join(parentDir, "mp-demo/src/main.ts"),
+      "utf8"
+    );
+    expect(mpMain).toContain("jumby.multiplayer.createRoom");
+    expect(mpMain).toContain("jumby.multiplayer.joinRoom");
+    expect(mpMain).toContain("jumby.multiplayer.quickMatch");
+    expect(mpMain).toContain('jumby.share.getParam("room")');
+  });
+
+  it("supports --sdk-path for pre-npm local SDK installation", async () => {
+    const parentDir = await makeTempDir();
+    const localSdkDir = path.join(parentDir, "local-sdk");
+    await mkdir(localSdkDir, { recursive: true });
+
+    const res = await runInit({
+      cwd: parentDir,
+      targetDir: "local-sdk-game",
+      sdkPath: "./local-sdk",
+      yes: true,
+      skipInstall: true,
+    });
+
+    const pkg = JSON.parse(
+      await readFile(
+        path.join(parentDir, "local-sdk-game/package.json"),
+        "utf8"
+      )
+    ) as { dependencies: Record<string, string> };
+    expect(pkg.dependencies["@jumby/game-sdk"]).toBe(`file:${localSdkDir}`);
+    expect(res.config.sdk.version).toBe("^1.0.0");
+  });
 });

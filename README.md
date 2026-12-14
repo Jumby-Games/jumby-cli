@@ -4,11 +4,38 @@ Official CLI for creating, developing, validating, building, and publishing brow
 
 ## Installation
 
+Requires Node.js 20 or later.
+
+### Local Installation (Pre-npm Testing)
+
+While `@jumby/cli` and `@jumby/game-sdk` are not published to npm yet, clone and link them locally:
+
+```bash
+# 1. Build and link @jumby/cli globally
+git clone https://github.com/Jumby-Games/jumby-cli.git
+cd jumby-cli
+npm install
+npm run build
+npm link
+
+# 2. Build @jumby/game-sdk locally (so `jumby init` can install it without npm)
+git clone https://github.com/Jumby-Games/jumby-sdk.git
+cd jumby-sdk
+npm install
+npm run build
+
+# 3. Point `jumby init` at the local SDK package (via env var or --sdk-path)
+export JUMBY_SDK_PATH="$(pwd)/packages/game-sdk"
+jumby init my-game --yes
+# Or pass --sdk-path directly:
+jumby init my-game --yes --sdk-path /path/to/jumby-sdk/packages/game-sdk
+```
+
+Once published to npm:
+
 ```bash
 npm install -g @jumby/cli
 ```
-
-Requires Node.js 20 or later.
 
 ## Commands
 
@@ -20,7 +47,7 @@ jumby logout
 jumby whoami [--offline] [--json]
 ```
 
-You can also authenticate non-interactively in CI or AI coding agents via `JUMBY_TOKEN` (or `JUMBY_API_KEY`) and override the API endpoint with `JUMBY_API_URL`.
+Default live endpoints point to the Jumby Cloudflare Workers (`https://jumby-api.spryntworks-support.workers.dev` and `https://jumby-web.spryntworks-support.workers.dev`). You can also authenticate non-interactively in CI or AI coding agents via `JUMBY_TOKEN` (or `JUMBY_API_KEY`) and override the API endpoint with `JUMBY_API_URL`.
 
 ### Project Initialization
 
@@ -31,12 +58,19 @@ jumby init my-game
 # Non-interactive mode for AI agents / CI
 jumby init my-game --yes --name "Space Runner" --template minimal
 
+# Three.js or Multiplayer starters
+jumby init my-3d-game --yes --template three
+jumby init my-mp-game --yes --template multiplayer
+
+# Pre-npm local SDK installation
+jumby init my-game --yes --sdk-path /path/to/jumby-sdk/packages/game-sdk
+
 # In an existing project with package.json: only adds jumby.config.json
 # and installs @jumby/game-sdk without touching your game code
 jumby init --yes
 ```
 
-The default `minimal` template scaffolds a Vite + TypeScript project (`index.html`, `src/main.ts`, `vite.config.ts`, `jumby.config.json`) using the v1 `@jumby/game-sdk` singleton (`import { jumby } from "@jumby/game-sdk"`) with `jumby.initialize`, lifecycle calls (`ready`, `start`), and shell hooks (`game.pause`, `game.resume`, `game.audioMute`), with no rendering library or `<canvas>` assumed. Supported `--template` values: `minimal`, `react`, `phaser`, `pixi`.
+The default `minimal` template scaffolds a Vite + TypeScript project (`index.html`, `src/main.ts`, `vite.config.ts`, `jumby.config.json`) using the v1 `@jumby/game-sdk` singleton (`import { jumby } from "@jumby/game-sdk"`) with `jumby.initialize`, lifecycle calls (`ready`, `start`), and shell hooks (`game.pause`, `game.resume`, `game.audioMute`), with no rendering library or `<canvas>` assumed. Supported `--template` values: `minimal`, `react`, `phaser`, `pixi`, `three`, `multiplayer`.
 
 ### Local Development
 
@@ -44,7 +78,9 @@ The default `minimal` template scaffolds a Vite + TypeScript project (`index.htm
 jumby dev [--port 5173] [--shell-port 4173] [--no-shell]
 ```
 
-Starts your game dev server alongside a local Jumby Player Shell emulator (`http://127.0.0.1:4173`) implementing the full v1 `@jumby/protocol` bridge: `sdk.initialize`, strict lifecycle transitions, shell pause/resume/audio-mute controls, `save.*`, `analytics.track`, simulated `ads.showCommercial`/`showRewarded` overlays with reward & cooldown toggles, `player.*`, `share.*`, and local mock `leaderboards.*`.
+Starts your game dev server alongside a local Jumby Player Shell emulator (`http://127.0.0.1:4173`) implementing the full v1 `@jumby/protocol` bridge: `sdk.initialize`, strict lifecycle transitions (including `loadingStart`/`loadingProgress`/`loadingFinished`), shell pause/resume/audio-mute controls, `save.*`, `analytics.track`, simulated `ads.showCommercial`/`showRewarded` overlays with reward & cooldown toggles, `player.*`, `share.*`, local mock `leaderboards.*`, and a built-in local WebSocket multiplayer room hub (`multiplayer.createRoom`, `joinRoom`, `quickMatch`, `listRooms`).
+
+To test multiplayer locally: run `jumby dev`, open `http://127.0.0.1:4173`, and click **Open 2nd Tab** in the shell toolbar (each tab receives its own local player ID). Create a room in tab 1 and join by code or quick-match in tab 2.
 
 ### Validation
 
