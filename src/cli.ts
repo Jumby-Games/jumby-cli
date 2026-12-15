@@ -105,16 +105,16 @@ export function createProgram(): Command {
 
   program
     .command("dev")
-    .description("Start the local game dev server and Jumby Player Shell emulator")
+    .description("Start the local game dev server and Jumby Playtest")
     .option("-p, --port <port>", "Game dev server port", (v) => Number(v), 5173)
     .option(
       "--shell-port <port>",
-      "Local Jumby Player Shell port",
+      "Jumby Playtest port",
       (v) => Number(v),
       4173
     )
     .option("--host <host>", "Host interface to bind", "127.0.0.1")
-    .option("--no-shell", "Disable the local Jumby Player Shell wrapper")
+    .option("--no-shell", "Disable the Jumby Playtest wrapper")
     .action(async (opts) => {
       await runDev({
         port: opts.port,

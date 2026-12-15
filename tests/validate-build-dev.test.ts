@@ -35,7 +35,9 @@ interface MockElement {
   textContent: string;
   innerHTML: string;
   disabled: boolean;
+  hidden: boolean;
   checked: boolean;
+  value: string;
   className: string;
   onclick?: () => void;
   classList: {
@@ -50,6 +52,7 @@ interface MockElement {
   click: () => void;
   prepend: (...children: unknown[]) => void;
   append: (...children: unknown[]) => void;
+  replaceChildren: () => void;
   children: unknown[];
 }
 
@@ -60,7 +63,9 @@ function makeMockElement(id?: string): MockElement {
     textContent: "",
     innerHTML: "",
     disabled: false,
+    hidden: id === "inspector" || id === "second-tab-btn",
     checked: id === "ad-reward-toggle",
+    value: "",
     className: "",
     attrs: {},
     listeners: {},
@@ -87,6 +92,7 @@ function makeMockElement(id?: string): MockElement {
     append: (...items) => {
       el.children.push(...items);
     },
+    replaceChildren: () => { el.children.length = 0; },
   };
   return el;
 }
@@ -279,7 +285,7 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     expect(result.totalBytes).toBeGreaterThan(0);
   });
 
-  it("serves local Jumby Player Shell emulator with v1 protocol health endpoint", async () => {
+  it("serves Jumby Playtest with the v1 protocol health endpoint", async () => {
     const shell = await createLocalShellServer({
       gameName: "Shell Demo",
       gameSlug: "shell-demo",
@@ -300,7 +306,9 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
 
       const pageRes = await fetch(shell.url);
       const html = await pageRes.text();
-      expect(html).toContain("Jumby Local Shell");
+      expect(html).toContain("Jumby Playtest");
+      expect(html).toContain('aria-expanded="false" aria-controls="inspector"');
+      expect(html).toContain('<aside id="inspector" aria-labelledby="inspector-heading" hidden>');
       expect(html).toContain("shell.initialize.result");
       expect(html).toContain("leaderboards.submitScore");
     } finally {
@@ -324,9 +332,11 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     expect(match).not.toBeNull();
     const scriptBody = match![1]!;
 
+    const gameOrigin = "http://127.0.0.1:5173";
     const received: Array<Record<string, unknown>> = [];
     const contentWindow = {
-      postMessage: (msg: Record<string, unknown>) => {
+      postMessage: (msg: Record<string, unknown>, origin: string) => {
+        expect(origin).toBe(gameOrigin);
         received.push(msg);
       },
     };
@@ -340,12 +350,15 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     };
     frameEl.contentWindow = contentWindow;
 
-    let messageListener: ((ev: { data: unknown; source: unknown }) => void) | undefined;
+    type GameMessageEvent = { data: unknown; source: unknown; origin: string };
+    let messageListener: ((ev: GameMessageEvent) => void) | undefined;
+    const open = vi.fn();
     const mockWindow = {
-      location: { origin: "http://127.0.0.1:4173", search: "?invite=abc42" },
+      location: { origin: "http://127.0.0.1:4173", search: "?invite=abc42", href: "http://127.0.0.1:4173/?invite=abc42" },
+      open,
       addEventListener: (
         ev: string,
-        fn: (event: { data: unknown; source: unknown }) => void
+        fn: (event: GameMessageEvent) => void
       ) => {
         if (ev === "message") messageListener = fn;
       },
@@ -355,15 +368,18 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
       createElement: () => makeMockElement(),
     };
 
+    const writeText = vi.fn();
     vm.runInNewContext(scriptBody, {
       window: mockWindow,
       document: mockDocument,
       URL,
       URLSearchParams,
       TextEncoder,
+      navigator: { clipboard: { writeText } },
+      fetch: async () => ({ json: async () => ({ ok: true, result: { rooms: [] } }) }),
       crypto: globalThis.crypto,
-      setTimeout: (fn: () => void) => {
-        fn();
+      setTimeout: (fn: () => void, ms: number) => {
+        if (ms === 1500) fn();
         return 1;
       },
       clearTimeout: () => undefined,
@@ -379,8 +395,8 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
       Promise,
     });
 
-    const postFromGame = async (data: Record<string, unknown>) => {
-      messageListener!({ data, source: contentWindow });
+    const postFromGame = async (data: Record<string, unknown>, overrides: Partial<GameMessageEvent> = {}) => {
+      messageListener!({ data, source: contentWindow, origin: gameOrigin, ...overrides });
       await new Promise((r) => setImmediate(r));
     };
 
@@ -409,7 +425,7 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
       gameId: "proto-test",
       sdkVersion: "1.0.0",
     });
-    const initReply = received.at(-1) as {
+    const initReply = received.at(-2) as {
       ok: boolean;
       session: { sessionId: string; gameId: string; profile: { playerId: string } };
       capabilities: string[];
@@ -418,7 +434,16 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     expect(initReply.session.gameId).toBe("proto-test");
     expect(initReply.capabilities).toContain("save.set");
     expect(initReply.capabilities).toContain("leaderboards.submitScore");
+    expect(initReply.capabilities).toContain("playtest");
     const sessionId = initReply.session.sessionId;
+    const getStateCommand = received.at(-1);
+    expect(getStateCommand).toMatchObject({
+      ...env,
+      type: "shell.playtest",
+      sessionId,
+      commandId: expect.any(String),
+      command: { type: "playtest.getState" },
+    });
 
     // 3. Loading screen hooks + strict lifecycle transitions
     await postFromGame({ ...env, type: "sdk.lifecycle", sessionId, event: { type: "game.loadingStart" } });
@@ -429,6 +454,22 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     expect(getEl("phase-badge").textContent).toBe("ready");
     await postFromGame({ ...env, type: "sdk.lifecycle", sessionId, event: { type: "game.start" } });
     expect(getEl("phase-badge").textContent).toBe("running");
+    expect(getEl("inspector-btn").classList.contains("healthy")).toBe(true);
+    expect(getEl("inspector").hidden).toBe(true);
+    getEl("inspector-btn").click();
+    expect(getEl("inspector").hidden).toBe(false);
+    expect(getEl("inspector-btn").attrs["aria-expanded"]).toBe("true");
+    getEl("mobile-btn").click();
+    expect(getEl("stage").classList.contains("mobile")).toBe(true);
+    getEl("desktop-btn").click();
+    expect(getEl("stage").classList.contains("mobile")).toBe(false);
+
+    const notes = getEl("playtest-notes");
+    notes.value = "The second level starts too fast.";
+    for (const input of notes.listeners.input ?? []) input();
+    expect(getEl("copy-notes-btn").disabled).toBe(false);
+    getEl("copy-notes-btn").click();
+    expect(writeText).toHaveBeenCalledWith("Playtest notes — Proto Test\n\nThe second level starts too fast.");
 
     // 4. Shell pause & audioMute controls
     getEl("pause-btn").click();
@@ -603,6 +644,91 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
       ok: true,
       result: { rank: 1, score: 31 },
     });
+
+    // 9. Playtest declarations, origin/session checks, and correlated results
+    expect(getEl("level-controls").hidden).toBe(true);
+    expect(getEl("economy-controls").hidden).toBe(true);
+    const levels = {
+      mode: "chapter",
+      procedural: false,
+      currentLevelId: "one",
+      activeLevelId: "one",
+      canJump: true,
+      levels: [
+        { id: "one", name: "First", status: "unlocked", attempts: 1 },
+        { id: "two", name: "Second", chapter: "Forest", status: "locked", attempts: 0 },
+      ],
+    };
+    const economy = { currencies: { coins: 10 }, items: {}, upgrades: {} };
+    const state = { ...env, type: "sdk.playtest.state", sessionId, state: { levels, economy } };
+    await postFromGame(state, { origin: "http://127.0.0.1:9000" });
+    await postFromGame(state, { source: {} });
+    await postFromGame({ ...state, sessionId: "stale" });
+    expect(getEl("level-controls").hidden).toBe(true);
+    await postFromGame({
+      ...env, type: "sdk.playtest.result", sessionId,
+      commandId: getStateCommand?.commandId, command: "playtest.getState", ok: true, state: {},
+    });
+    await postFromGame({ ...state, state: { levels: { ...levels, canJump: false } } });
+    expect(getEl("level-controls").hidden).toBe(false);
+    expect(getEl("jump-btn").disabled).toBe(true);
+    expect(getEl("economy-controls").hidden).toBe(true);
+    await postFromGame(state);
+    expect(getEl("jump-btn").disabled).toBe(false);
+    expect(getEl("level-picker").children).toMatchObject([
+      { textContent: "First" }, { textContent: "Forest · Second (locked)" },
+    ]);
+    expect(getEl("economy-controls").hidden).toBe(false);
+    getEl("level-picker").value = "two";
+    getEl("jump-btn").click();
+    getEl("unlock-all-btn").click();
+    const beforeGrant = received.length;
+    getEl("currency-amount").value = "1.5";
+    getEl("grant-currency-btn").click();
+    expect(received).toHaveLength(beforeGrant);
+    getEl("currency-amount").value = "25";
+    getEl("grant-currency-btn").click();
+    getEl("reset-save-btn").click();
+    expect(received.slice(-4).map(({ command }) => command)).toEqual([
+      { type: "playtest.jumpToLevel", levelId: "two" },
+      { type: "playtest.unlockAll" },
+      { type: "playtest.grantCurrency", currency: "coins", amount: 25 },
+      { type: "playtest.resetProgress" },
+    ]);
+    const grant = received.at(-2);
+    const grantResult = {
+      ...env, type: "sdk.playtest.result", sessionId, commandId: grant?.commandId,
+      command: "playtest.grantCurrency", ok: true,
+      state: { levels, economy: { ...economy, currencies: { coins: 35 } } },
+    };
+    await postFromGame({ ...grantResult, commandId: "unmatched" });
+    expect(getEl("currency-picker").children).toMatchObject([{ textContent: "coins (10)" }]);
+    await postFromGame(grantResult);
+    expect(getEl("currency-picker").children).toMatchObject([{ textContent: "coins (35)" }]);
+    await postFromGame({
+      ...env, type: "sdk.playtest.result", sessionId, commandId: received.at(-1)?.commandId,
+      command: "playtest.resetProgress", ok: false, error: { code: "UNAUTHENTICATED", message: "Sign in to reset." },
+    });
+    expect(getEl("playtest-feedback").textContent).toBe("Sign in to reset.");
+
+    expect(getEl("second-tab-btn").hidden).toBe(true);
+    await postFromGame({ ...env, type: "sdk.request", sessionId, requestId: "mp1", method: "multiplayer.listRooms", params: null });
+    expect(received.at(-1)).toMatchObject({ requestId: "mp1", ok: true, result: { rooms: [] } });
+    expect(getEl("second-tab-btn").hidden).toBe(false);
+    getEl("second-tab-btn").click();
+    expect(open).toHaveBeenCalledWith(mockWindow.location.href, "_blank", "noopener");
+    await postFromGame({ ...env, type: "sdk.lifecycle", sessionId, event: { type: "game.error" } });
+    expect(getEl("inspector-btn").classList.contains("healthy")).toBe(false);
+
+    await postFromGame({ ...env, type: "sdk.initialize", requestId: "legacy", gameId: "proto-test", sdkVersion: "1.0.0" });
+    const legacySessionId = (received.find((msg) => msg.requestId === "legacy") as typeof initReply).session.sessionId;
+    await postFromGame({ ...env, type: "sdk.request", sessionId: legacySessionId, requestId: "legacy-save", method: "save.set", params: { key: "level", value: 4 } });
+    getEl("reset-save-btn").click();
+    expect(getEl("playtest-feedback").textContent).toBe("Save reset.");
+    await postFromGame({ ...env, type: "sdk.initialize", requestId: "legacy-reload", gameId: "proto-test", sdkVersion: "1.0.0" });
+    const reloadSessionId = (received.find((msg) => msg.requestId === "legacy-reload") as typeof initReply).session.sessionId;
+    await postFromGame({ ...env, type: "sdk.request", sessionId: reloadSessionId, requestId: "legacy-save-get", method: "save.get", params: { key: "level" } });
+    expect(received.at(-1)).toMatchObject({ requestId: "legacy-save-get", ok: true, result: { found: false } });
   });
 
   it("emulates local multiplayer rooms over HTTP and WebSocket in the local shell server", async () => {
