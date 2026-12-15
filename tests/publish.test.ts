@@ -1,7 +1,8 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import JSZip from "jszip";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runInit } from "../src/commands/init.js";
 import { runPublish } from "../src/commands/publish.js";
 import type { FetchLike } from "../src/lib/api-client.js";
@@ -18,6 +19,7 @@ async function makeValidProject(): Promise<string> {
   await runInit({
     cwd: dir,
     name: "Publishable Game",
+    template: "minimal",
     yes: true,
     skipInstall: true,
   });
@@ -165,8 +167,13 @@ describe("jumby publish", () => {
     const res = await runPublish({
       cwd: dir,
       apiUrl: "https://api.test.jumby.gg",
-      skipBuild: true,
       fetchFn: mockFetch,
+      commandRunner: async (_command, cwd) => {
+        const config = JSON.parse(await readFile(path.join(cwd, "jumby.config.json"), "utf8"));
+        expect(config.gameId).toBe(GAME_UUID);
+        trace.push("build");
+        return { ok: true, exitCode: 0 };
+      },
     });
 
     expect(res.dryRun).toBe(false);
@@ -186,6 +193,7 @@ describe("jumby publish", () => {
 
     expect(trace).toEqual([
       "POST https://api.test.jumby.gg/v1/games",
+      "build",
       `POST https://api.test.jumby.gg/v1/games/${GAME_UUID}/artifacts`,
       `PUT https://r2.signed.example/artifacts/${GAME_UUID}/${BUILD_UUID}/assets/main.js?sig=1`,
       `PUT https://r2.signed.example/artifacts/${GAME_UUID}/${BUILD_UUID}/index.html?sig=2`,
@@ -193,6 +201,38 @@ describe("jumby publish", () => {
       `PATCH https://api.test.jumby.gg/v1/builds/${BUILD_UUID}`,
       `PATCH https://api.test.jumby.gg/v1/builds/${BUILD_UUID}`,
     ]);
+  });
+
+  it("packages the assigned ID for a static game without running a build command", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "jumby-cli-static-pub-"));
+    tempDirs.push(dir);
+    await runInit({ cwd: dir, name: "Static Game", yes: true });
+    const commandRunner = vi.fn();
+    const fetchFn = vi.fn<FetchLike>();
+    await runPublish({ cwd: dir, dryRun: true, strict: true, commandRunner, fetchFn });
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(await readFile(path.join(dir, "game/jumby-game-id.js"), "utf8")).toContain('"static-game"');
+
+    process.env.JUMBY_TOKEN = "pub-token-abc";
+    fetchFn
+      .mockResolvedValueOnce(jsonResponse({ id: GAME_UUID }, 201))
+      .mockResolvedValueOnce(jsonResponse({
+        buildId: BUILD_UUID,
+        uploadUrl: "https://r2.signed.example/static.zip",
+      }, 201))
+      .mockImplementationOnce(async (_url, init) => {
+        const zip = await JSZip.loadAsync(init?.body as Buffer);
+        expect(Object.keys(zip.files).sort()).toEqual(["index.html", "jumby-game-id.js", "main.js"]);
+        expect(await zip.file("jumby-game-id.js")?.async("string")).toContain(JSON.stringify(GAME_UUID));
+        return new Response(null, { status: 200 });
+      })
+      .mockResolvedValueOnce(jsonResponse({ id: BUILD_UUID, gameId: GAME_UUID, status: "validating" }));
+    const published = await runPublish({
+      cwd: dir, apiUrl: "https://api.test.jumby.gg", strict: true, archive: true, draft: true, commandRunner, fetchFn,
+    });
+    expect(published.gameId).toBe(GAME_UUID);
+    expect(commandRunner).not.toHaveBeenCalled();
+    expect(fetchFn).toHaveBeenCalledTimes(4);
   });
 
   it("falls back to /uploads ZIP flow when /artifacts returns 503 and respects --draft", async () => {
@@ -362,14 +402,17 @@ describe("jumby publish", () => {
     await runInit({
       cwd: dir,
       name: "Unbuilt Game",
+      template: "minimal",
       yes: true,
       skipInstall: true,
     });
     process.env.JUMBY_TOKEN = "pub-token-abc";
 
-    await expect(runPublish({ cwd: dir, skipBuild: true })).rejects.toThrow(
+    const fetchFn = vi.fn<FetchLike>().mockResolvedValueOnce(jsonResponse({ id: GAME_UUID }, 201));
+    await expect(runPublish({ cwd: dir, skipBuild: true, fetchFn })).rejects.toThrow(
       "Publish aborted: validation failed"
     );
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
   it("requires authentication when not in --dry-run mode", async () => {

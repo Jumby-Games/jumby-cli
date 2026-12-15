@@ -27,7 +27,7 @@ export interface BuildResult {
   ok: boolean;
   projectDir: string;
   config: JumbyConfig;
-  command: string;
+  command: string | null;
   outputDir: string;
   entryPath: string;
   fileCount: number;
@@ -92,29 +92,29 @@ export async function runBuild(options: BuildOptions = {}): Promise<BuildResult>
   const inheritStdio = !options.json && !options.quiet;
   const runner = options.commandRunner ?? defaultCommandRunner;
 
-  if (inheritStdio) {
-    logInfo(`Running build: ${pc.dim(command)}`);
-  }
-
   const startedAt = Date.now();
-  const execResult = await runner(command, projectDir, inheritStdio);
-  const durationMs = Date.now() - startedAt;
-
-  if (!execResult.ok) {
-    throw new CliError(
-      `Build command "${command}" failed with exit code ${execResult.exitCode}.${execResult.stderr ? `\n${execResult.stderr}` : ""}`,
-      {
-        hint: "Fix the build errors above and run `jumby build` again.",
-      }
-    );
+  if (command !== null) {
+    if (inheritStdio) {
+      logInfo(`Running build: ${pc.dim(command)}`);
+    }
+    const execResult = await runner(command, projectDir, inheritStdio);
+    if (!execResult.ok) {
+      throw new CliError(
+        `Build command "${command}" failed with exit code ${execResult.exitCode}.${execResult.stderr ? `\n${execResult.stderr}` : ""}`,
+        {
+          hint: "Fix the build errors above and run `jumby build` again.",
+        }
+      );
+    }
   }
+  const durationMs = Date.now() - startedAt;
 
   const outputDir = path.resolve(projectDir, config.build.output);
   if (!(await pathExists(outputDir))) {
     throw new CliError(
       `Build completed but output directory "${config.build.output}" was not found.`,
       {
-        hint: `Update "build.output" in jumby.config.json or ensure "${command}" writes to "${config.build.output}".`,
+        hint: "Update \"build.output\" in jumby.config.json or ensure that directory exists.",
       }
     );
   }

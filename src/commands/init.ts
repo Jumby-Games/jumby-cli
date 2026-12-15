@@ -6,6 +6,7 @@ import pc from "picocolors";
 import {
   CONFIG_FILENAME,
   DEFAULT_SDK_VERSION,
+  DEFAULT_TEMPLATE,
   SDK_PACKAGE_NAME,
   SUPPORTED_TEMPLATES,
   type SupportedTemplate,
@@ -256,9 +257,7 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
   const projectDir = options.targetDir
     ? path.resolve(cwd, options.targetDir)
     : cwd;
-  const sdkRef = await resolveSdkSpecifier(options.sdkPath, cwd);
-
-  const templateName = options.template ?? "minimal";
+  const templateName = options.template ?? DEFAULT_TEMPLATE;
   if (!isSupportedTemplate(templateName)) {
     throw new CliError(`Unknown template "${templateName}".`, {
       hint: `Supported templates: ${SUPPORTED_TEMPLATES.join(", ")}`,
@@ -267,6 +266,10 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
 
   const pkgJsonPath = path.join(projectDir, "package.json");
   const isExistingProject = await fileExists(pkgJsonPath);
+  const sdkRef =
+    isExistingProject || templateName !== DEFAULT_TEMPLATE
+      ? await resolveSdkSpecifier(options.sdkPath, cwd)
+      : { specifier: DEFAULT_SDK_VERSION, isLocal: false };
   const configPath = getConfigPath(projectDir);
 
   if ((await fileExists(configPath)) && !options.force) {
@@ -300,6 +303,7 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
     const pm = await detectPackageManager(projectDir, options.packageManager);
     const engine =
       options.template &&
+      options.template !== DEFAULT_TEMPLATE &&
       options.template !== "minimal" &&
       options.template !== "multiplayer"
         ? options.template
@@ -425,7 +429,7 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
   let sdkInstalled = false;
   let sdkInstallWarning: string | undefined;
 
-  if (!options.skipInstall) {
+  if (!options.skipInstall && bundle.template !== DEFAULT_TEMPLATE) {
     const installArgs = getInstallArgs(pm, []);
     if (!options.json) {
       logInfo(`Installing dependencies using ${pm}...`);

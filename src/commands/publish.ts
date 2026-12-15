@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { lstat, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import pc from "picocolors";
 import {
@@ -14,6 +14,7 @@ import { loadConfig, writeConfig } from "../lib/config.js";
 import {
   DEFAULT_PLAY_BASE_URL,
   MAX_ARTIFACT_FILE_COUNT,
+  STATIC_GAME_ID_SCRIPT,
 } from "../lib/constants.js";
 import { collectDirectoryFiles, createZipArchive } from "../lib/files.js";
 import {
@@ -23,6 +24,7 @@ import {
   logSuccess,
   printJson,
 } from "../lib/output.js";
+import { renderStaticGameId } from "../lib/templates.js";
 import { runBuild, type BuildOptions } from "./build.js";
 import { runValidate, type ValidationReport } from "./validate.js";
 
@@ -69,7 +71,7 @@ export async function runPublish(
       `Invalid or missing jumby.config.json:\n  - ${loaded.errors.join("\n  - ")}`
     );
   }
-  let config = loaded.config;
+  const config = loaded.config;
 
   const auth = options.dryRun
     ? null
@@ -81,7 +83,28 @@ export async function runPublish(
     });
   }
 
-  // Step 1: Build (unless skipped)
+  const target = auth ? {
+    client: new JumbyApiClient({
+      apiUrl: auth.apiUrl,
+      token: auth.token,
+      fetchFn: options.fetchFn,
+    }),
+    gameId: config.gameId,
+  } : undefined;
+
+  if (target && !target.gameId) {
+    if (!options.json) {
+      logInfo(`Creating game record "${config.slug}" on Jumby...`);
+    }
+    const created = await target.client.createGame({
+      name: config.name,
+      slug: config.slug,
+    });
+    await writeConfig(projectDir, { ...config, gameId: created.id });
+    target.gameId = created.id;
+  }
+
+  // Build (unless skipped)
   if (!options.skipBuild) {
     await runBuild({
       cwd: projectDir,
@@ -90,7 +113,7 @@ export async function runPublish(
     });
   }
 
-  // Step 2: Local validation (mandatory in v1)
+  // Local validation (mandatory in v1)
   const validation = await runValidate({
     cwd: projectDir,
     strict: options.strict,
@@ -113,15 +136,25 @@ export async function runPublish(
     );
   }
 
-  // Step 3: Collect output files & deterministic archive metadata
   const outputDir = path.resolve(projectDir, config.build.output);
+  if (config.build.command === null && target?.gameId) {
+    const idScript = path.join(outputDir, STATIC_GAME_ID_SCRIPT);
+    const stat = await lstat(idScript).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== "ENOENT") throw err;
+    });
+    if (stat?.isFile()) {
+      await writeFile(idScript, renderStaticGameId(target.gameId));
+    }
+  }
+
+  // Collect output files & deterministic archive metadata
   if (!options.json) {
     logInfo(`Packaging ${config.build.output} for upload...`);
   }
   const collected = await collectDirectoryFiles(outputDir);
   const artifact = await createZipArchive(outputDir);
 
-  if (options.dryRun) {
+  if (!target) {
     const dryResult: PublishResult = {
       dryRun: true,
       slug: config.slug,
@@ -143,28 +176,12 @@ export async function runPublish(
     return dryResult;
   }
 
-  // Step 4: Ensure game exists in jumby-core API
-  const client = new JumbyApiClient({
-    apiUrl: auth!.apiUrl,
-    token: auth!.token,
-    fetchFn: options.fetchFn,
-  });
-
-  let gameId = config.gameId;
+  const { client, gameId } = target;
   if (!gameId) {
-    if (!options.json) {
-      logInfo(`Creating game record "${config.slug}" on Jumby...`);
-    }
-    const created = await client.createGame({
-      name: config.name,
-      slug: config.slug,
-    });
-    gameId = created.id;
-    config = { ...config, gameId };
-    await writeConfig(projectDir, config);
+    throw new CliError("No game ID available for upload.");
   }
 
-  // Step 4b: Sync optional game metadata (description, category, tags, splash) via PATCH /v1/games/:gameId
+  // Sync optional game metadata (description, category, tags, splash) via PATCH /v1/games/:gameId
   const metadataPatch: GameMetadataPatch = {};
   if (config.description !== undefined) {
     metadataPatch.description = config.description;
@@ -185,7 +202,7 @@ export async function runPublish(
     await client.updateGameMetadata(gameId, metadataPatch);
   }
 
-  // Step 4c: Upload configured cover image via PUT /v1/games/:gameId/cover if present
+  // Upload configured cover image via PUT /v1/games/:gameId/cover if present
   if (config.assets?.cover) {
     const coverPath = path.resolve(projectDir, config.assets.cover);
     const coverBytes = await readFile(coverPath);
@@ -205,7 +222,7 @@ export async function runPublish(
     }
   }
 
-  // Step 5: Upload directly to R2 via jumby-core signed URL endpoints
+  // Upload directly to R2 via jumby-core signed URL endpoints
   // Prefer per-file artifact uploads (POST /v1/games/:gameId/artifacts),
   // falling back to ZIP upload (POST /v1/games/:gameId/uploads) if --archive,
   // > 250 files, or API returns 503.
@@ -293,7 +310,7 @@ export async function runPublish(
     );
   }
 
-  // Step 6: Register build & advance build states (uploaded -> validating -> published)
+  // Register build & advance build states (uploaded -> validating -> published)
   if (!options.json) {
     logInfo("Registering build and updating release state...");
   }

@@ -10,7 +10,7 @@ import { runPublish } from "./commands/publish.js";
 import { runValidate } from "./commands/validate.js";
 import { runWhoami } from "./commands/whoami.js";
 import { JumbyApiError } from "./lib/api-client.js";
-import { SUPPORTED_TEMPLATES } from "./lib/constants.js";
+import { DEFAULT_TEMPLATE, SUPPORTED_TEMPLATES } from "./lib/constants.js";
 import { CliError, logError } from "./lib/output.js";
 
 const CLI_VERSION = "0.1.0";
@@ -73,7 +73,7 @@ export function createProgram(): Command {
     .option(
       "--template <name>",
       `Starter template (${SUPPORTED_TEMPLATES.join(", ")})`,
-      "minimal"
+      DEFAULT_TEMPLATE
     )
     .option(
       "--sdk-path <path>",
