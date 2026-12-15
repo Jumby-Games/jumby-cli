@@ -13,4 +13,5 @@ export * from "./commands/dev.js";
 export * from "./commands/validate.js";
 export * from "./commands/build.js";
 export * from "./commands/publish.js";
+export * from "./commands/game-lifecycle.js";
 export { createProgram } from "./cli.js";

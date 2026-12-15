@@ -3,6 +3,7 @@ import { Command } from "commander";
 import pc from "picocolors";
 import { runBuild } from "./commands/build.js";
 import { runDev } from "./commands/dev.js";
+import { runDelete, runUnpublish } from "./commands/game-lifecycle.js";
 import { runInit, type PackageManager } from "./commands/init.js";
 import { runLogin } from "./commands/login.js";
 import { runLogout } from "./commands/logout.js";
@@ -176,6 +177,29 @@ export function createProgram(): Command {
         archive: opts.archive,
         strict: opts.strict,
         json: opts.json,
+      });
+    });
+
+  program
+    .command("unpublish [gameId]")
+    .description("Remove a game from public availability")
+    .option("--game-id <id>", "Override the game ID in jumby.config.json")
+    .option("--api-url <url>", "Jumby API base URL")
+    .action(async (gameId: string | undefined, opts) => {
+      await runUnpublish({ gameId: opts.gameId ?? gameId, apiUrl: opts.apiUrl });
+    });
+
+  program
+    .command("delete [gameId]")
+    .description("Delete a game from Jumby")
+    .option("--game-id <id>", "Override the game ID in jumby.config.json")
+    .option("--api-url <url>", "Jumby API base URL")
+    .option("-y, --yes", "Confirm deletion without prompting")
+    .action(async (gameId: string | undefined, opts) => {
+      await runDelete({
+        gameId: opts.gameId ?? gameId,
+        apiUrl: opts.apiUrl,
+        yes: opts.yes,
       });
     });
 

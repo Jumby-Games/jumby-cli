@@ -235,6 +235,20 @@ export class JumbyApiClient {
     return this.requestJson<GameRecord>("POST", "/v1/games", input);
   }
 
+  async unpublishGame(gameId: string): Promise<void> {
+    await this.requestJson<void>(
+      "POST",
+      `/v1/games/${encodeURIComponent(gameId)}/unpublish`
+    );
+  }
+
+  async deleteGame(gameId: string): Promise<void> {
+    await this.requestJson<void>(
+      "DELETE",
+      `/v1/games/${encodeURIComponent(gameId)}`
+    );
+  }
+
   async updateGameMetadata(
     gameId: string,
     metadata: GameMetadataPatch

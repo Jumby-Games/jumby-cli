@@ -110,6 +110,17 @@ If `jumby.config.json` has no `gameId`, publish creates the game (`POST /v1/game
 
 After building and validating, publish syncs configured metadata and `splash` settings (`PATCH /v1/games/:gameId`) and cover image (`PUT /v1/games/:gameId/cover`), uploads build artifacts directly to R2 via signed URLs (`POST /v1/games/:gameId/artifacts`, with automatic ZIP fallback via `POST /v1/games/:gameId/uploads`), registers the build (`POST /v1/games/:gameId/builds`), and advances build state (`uploaded` -> `validating` -> `published` via `PATCH /v1/builds/:buildId`).
 
+### Unpublish or delete
+
+```bash
+jumby unpublish [gameId] [--game-id <id>] [--api-url <url>]
+jumby delete [gameId] [--game-id <id>] [--api-url <url>] [--yes]
+```
+
+Use `unpublish` to take a game offline without deleting it, or `delete` to remove it from Jumby. Both commands require authentication and use the `gameId` in `jumby.config.json` by default. You can target a different game or run outside a project by supplying a positional game ID or `--game-id`; the flag takes precedence if both are supplied.
+
+Delete prompts for confirmation. Pass `--yes` to skip the prompt; it is required in non-interactive environments. Neither command modifies your local files or clears the ID from `jumby.config.json`.
+
 ## `jumby.config.json`
 
 ```json
