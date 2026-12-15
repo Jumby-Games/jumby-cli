@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runInit, type PackageManager } from "../src/commands/init.js";
 
 const tempDirs: string[] = [];
@@ -20,6 +20,27 @@ afterEach(async () => {
 });
 
 describe("jumby init", () => {
+  it("scaffolds HTML and JavaScript by default without installing dependencies", async () => {
+    const dir = await makeTempDir();
+    const installRunner = vi.fn();
+    const result = await runInit({ cwd: dir, name: "HTML Game", yes: true, installRunner });
+
+    expect(result.template).toBe("html");
+    expect(result.sdkInstalled).toBe(false);
+    expect(installRunner).not.toHaveBeenCalled();
+    expect(result.filesCreated).toEqual([
+      "game/index.html", "game/main.js", "game/jumby-game-id.js", "jumby.config.json",
+    ]);
+    expect(result.config.build).toEqual({ command: null, output: "game" });
+    expect(result.config.entry).toBe("game/index.html");
+    const html = await readFile(path.join(dir, result.config.entry), "utf8");
+    expect(html).toContain('src="https://jumby-runtime.spryntworks-support.workers.dev/sdk/v1/jumby-sdk.global.js"');
+    const main = await readFile(path.join(dir, "game/main.js"), "utf8");
+    expect(main).toContain("window.JumbySDK");
+    expect(main).toContain("gameId: window.JumbyGameId");
+    expect(main).toContain("shellOrigin: resolveShellOrigin()");
+  });
+
   it("scaffolds a minimal Vite + TypeScript project using v1 jumby singleton and no canvas or rendering library", async () => {
     const parentDir = await makeTempDir();
     const installCalls: Array<{ pm: PackageManager; args: string[] }> = [];
@@ -27,6 +48,7 @@ describe("jumby init", () => {
     const result = await runInit({
       cwd: parentDir,
       targetDir: "my-space-game",
+      template: "minimal",
       name: "My Space Game",
       yes: true,
       installRunner: async (pm, args) => {
@@ -56,12 +78,15 @@ describe("jumby init", () => {
       path.join(projectDir, "vite.config.ts"),
       "utf8"
     );
+    const tsconfig = JSON.parse(await readFile(path.join(projectDir, "tsconfig.json"), "utf8"));
+    expect(tsconfig.compilerOptions.resolveJsonModule).toBe(true);
 
-    // No <canvas> or rendering library assumed in default minimal template
+    // No <canvas> or rendering library assumed in minimal template
     expect(indexHtml).not.toContain("<canvas");
     expect(indexHtml).toContain('<div id="app"></div>');
     // Uses v1 singleton + lifecycle + shell hooks
     expect(mainTs).toContain('import { jumby } from "@jumby/game-sdk"');
+    expect(mainTs).toContain('from "../jumby.config.json"');
     expect(mainTs).toContain("jumby.initialize");
     expect(mainTs).toContain("jumby.ready()");
     expect(mainTs).toContain("jumby.start()");
@@ -199,6 +224,7 @@ describe("jumby init", () => {
     const res = await runInit({
       cwd: parentDir,
       targetDir: "local-sdk-game",
+      template: "minimal",
       sdkPath: "./local-sdk",
       yes: true,
       skipInstall: true,

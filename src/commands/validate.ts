@@ -249,7 +249,9 @@ export async function runValidate(
 
   // Check package.json & @jumby/game-sdk dependency
   const pkgPath = path.join(projectDir, "package.json");
-  if (!(await pathExists(pkgPath))) {
+  if (config?.build.command === null) {
+    // Static projects load the SDK in the browser; inspect their integration below.
+  } else if (!(await pathExists(pkgPath))) {
     issues.push({
       code: "PACKAGE_JSON_MISSING",
       severity: "error",

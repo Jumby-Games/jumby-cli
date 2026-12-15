@@ -12,6 +12,7 @@ import {
 } from "../lib/constants.js";
 import { CliError, logInfo, logSuccess } from "../lib/output.js";
 import { LocalMultiplayerHub } from "../lib/local-multiplayer.js";
+import { createStaticGameServer } from "../lib/static-server.js";
 
 export interface LocalShellServer {
   url: string;
@@ -796,6 +797,40 @@ export async function runDev(options: DevOptions = {}): Promise<void> {
   const port = options.port ?? 5173;
   const shellPort = options.shellPort ?? 4173;
   const enableShell = options.shell !== false;
+
+  if (config.build.command === null) {
+    const gameServer = await createStaticGameServer({
+      outputDir: path.resolve(projectDir, config.build.output),
+      entryPath: path.resolve(projectDir, config.entry),
+      host,
+      port,
+    });
+    let shellServer: LocalShellServer | undefined;
+    try {
+      if (enableShell) {
+        shellServer = await createLocalShellServer({
+          gameName: config.name,
+          gameSlug: config.slug,
+          gameId: config.gameId,
+          gameUrl: gameServer.url,
+          leaderboards: config.leaderboards,
+          port: shellPort,
+          host,
+        });
+        logSuccess(`Jumby Local Player Shell: ${pc.underline(shellServer.url)}`);
+      }
+    } catch (err) {
+      await gameServer.close();
+      throw err;
+    }
+    logSuccess(`Serving game files at ${pc.underline(gameServer.url)}`);
+    const stop = (): void => {
+      void Promise.all([gameServer.close(), shellServer?.close()]).finally(() => process.exit(0));
+    };
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    return;
+  }
 
   const pkgPath = path.join(projectDir, "package.json");
   let devScript: string | undefined;

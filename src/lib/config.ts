@@ -112,7 +112,7 @@ export const jumbyConfigSchema = z
       version: z.string().trim().min(1, "SDK version range must not be empty"),
     }),
     build: z.object({
-      command: z.string().trim().min(1, "Build command must not be empty"),
+      command: z.string().trim().min(1, "Build command must not be empty").nullable(),
       output: z
         .string()
         .trim()
@@ -166,7 +166,7 @@ export function createDefaultConfig(params: {
   name: string;
   slug?: string;
   engine?: string;
-  buildCommand?: string;
+  buildCommand?: string | null;
   buildOutput?: string;
   entry?: string;
   sdkVersion?: string;
@@ -185,7 +185,7 @@ export function createDefaultConfig(params: {
       version: params.sdkVersion ?? DEFAULT_SDK_VERSION,
     },
     build: {
-      command: params.buildCommand ?? "npm run build",
+      command: params.buildCommand === undefined ? "npm run build" : params.buildCommand,
       output,
     },
     ...(params.progression ? { progression: params.progression } : {}),

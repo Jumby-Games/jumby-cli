@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import vm from "node:vm";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runBuild } from "../src/commands/build.js";
 import {
   createLocalShellServer,
@@ -13,6 +13,7 @@ import {
 } from "../src/commands/dev.js";
 import { runInit } from "../src/commands/init.js";
 import { runValidate } from "../src/commands/validate.js";
+import { createStaticGameServer } from "../src/lib/static-server.js";
 
 const tempDirs: string[] = [];
 
@@ -91,11 +92,41 @@ function makeMockElement(id?: string): MockElement {
 }
 
 describe("jumby validate, build, and v1 local shell emulator", () => {
+  it("validates and serves a static game without a build command", async () => {
+    const dir = await makeTempDir();
+    const { config } = await runInit({ cwd: dir, name: "Static Game", yes: true });
+    const commandRunner = vi.fn();
+    const build = await runBuild({ cwd: dir, quiet: true, commandRunner });
+    expect(commandRunner).not.toHaveBeenCalled();
+    expect(build.fileCount).toBe(3);
+    const validation = await runValidate({ cwd: dir, strict: true, quiet: true });
+    expect(validation.issues).toEqual([]);
+    expect(validation.valid).toBe(true);
+
+    await symlink(path.join(dir, "jumby.config.json"), path.join(build.outputDir, "outside.json"));
+    const server = await createStaticGameServer({
+      outputDir: build.outputDir, entryPath: path.join(dir, config.entry),
+      host: "127.0.0.1", port: 0,
+    });
+    try {
+      const page = await fetch(server.url);
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain("<title>Static Game</title>");
+      const js = await fetch(`${server.url}/main.js`);
+      expect(js.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+      expect(await js.text()).toContain("window.JumbySDK");
+      expect((await fetch(`${server.url}/outside.json`)).status).toBe(404);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("passes validation cleanly on a properly built v1 project", async () => {
     const dir = await makeTempDir();
     await runInit({
       cwd: dir,
       name: "Valid Runner",
+      template: "minimal",
       yes: true,
       skipInstall: true,
     });
@@ -122,6 +153,7 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     await runInit({
       cwd: dir,
       name: "Level Puzzle",
+      template: "minimal",
       yes: true,
       skipInstall: true,
     });
@@ -188,6 +220,7 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     await runInit({
       cwd: dir,
       name: "Broken Game",
+      template: "minimal",
       yes: true,
       skipInstall: true,
     });
@@ -223,6 +256,7 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     await runInit({
       cwd: dir,
       name: "Build Test",
+      template: "minimal",
       yes: true,
       skipInstall: true,
     });

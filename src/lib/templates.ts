@@ -1,6 +1,9 @@
 import {
+  DEFAULT_SHELL_ORIGIN,
   DEFAULT_SDK_VERSION,
+  HOSTED_SDK_URL,
   SDK_PACKAGE_NAME,
+  STATIC_GAME_ID_SCRIPT,
   SUPPORTED_TEMPLATES,
   type SupportedTemplate,
 } from "./constants.js";
@@ -21,6 +24,118 @@ export interface TemplateBundle {
 export function isSupportedTemplate(value: string): value is SupportedTemplate {
   return (SUPPORTED_TEMPLATES as readonly string[]).includes(value);
 }
+
+export function renderStaticGameId(gameId: string): string {
+  return `window.JumbyGameId = ${JSON.stringify(gameId)};\n`;
+}
+
+function buildHtmlTemplate(name: string, slug: string): TemplateBundle {
+  const config = createDefaultConfig({
+    name,
+    slug,
+    buildCommand: null,
+    buildOutput: "game",
+  });
+  const indexHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${escapeHtml(name)}</title>
+    <script defer src="${HOSTED_SDK_URL}"></script>
+    <script defer src="./${STATIC_GAME_ID_SCRIPT}"></script>
+    <script defer src="./main.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>${escapeHtml(name)}</h1>
+      <p id="status" role="status">Connecting to Jumby…</p>
+      <button id="start" type="button" disabled>Start Game</button>
+    </main>
+  </body>
+</html>
+`;
+  const mainJs = `const jumby = window.JumbySDK;
+const statusLabel = document.querySelector("#status");
+const start = document.querySelector("#start");
+
+function resolveShellOrigin() {
+  if (document.referrer) {
+    const referrer = new URL(document.referrer);
+    if (referrer.protocol === location.protocol && referrer.hostname === location.hostname) {
+      return referrer.origin;
+    }
+  }
+  return "${DEFAULT_SHELL_ORIGIN}";
+}
+
+async function bootstrap() {
+  await jumby.initialize({
+    gameId: window.JumbyGameId,
+    shellOrigin: resolveShellOrigin(),
+  });
+
+  let started = false;
+  let paused = false;
+  let muted = false;
+  function render() {
+    statusLabel.textContent = (paused ? "Paused" : started ? "Running" : "Ready") +
+      " · Audio: " + (muted ? "Muted" : "Unmuted");
+    start.disabled = started || paused;
+  }
+
+  jumby.on("game.pause", () => {
+    paused = true;
+    render();
+  });
+  jumby.on("game.resume", () => {
+    paused = false;
+    render();
+  });
+  jumby.on("game.audioMute", ({ muted: nextMuted }) => {
+    muted = nextMuted;
+    render();
+  });
+  start.addEventListener("click", () => {
+    started = true;
+    jumby.start();
+    render();
+  });
+
+  render();
+  jumby.ready();
+}
+
+bootstrap().catch((error) => {
+  statusLabel.textContent = "Could not initialize the Jumby SDK.";
+  console.error(error);
+});
+`;
+
+  return {
+    template: "html",
+    engine: config.engine,
+    config,
+    files: [
+      { relativePath: "game/index.html", content: indexHtml },
+      { relativePath: "game/main.js", content: mainJs },
+      { relativePath: `game/${STATIC_GAME_ID_SCRIPT}`, content: renderStaticGameId(slug) },
+      { relativePath: "jumby.config.json", content: `${JSON.stringify(config, null, 2)}\n` },
+    ],
+  };
+}
+
+const viteSdkConfig = `import gameConfig from "../jumby.config.json";
+
+const { gameId, slug }: { gameId?: string; slug: string } = gameConfig;
+
+function resolveShellOrigin(): string {
+  if (import.meta.env.DEV && document.referrer) {
+    return new URL(document.referrer).origin;
+  }
+  return "${DEFAULT_SHELL_ORIGIN}";
+}
+`;
 
 function buildMinimalTemplate(
   name: string,
@@ -68,6 +183,7 @@ function buildMinimalTemplate(
       target: "ES2022",
       module: "ESNext",
       moduleResolution: "Bundler",
+      resolveJsonModule: true,
       lib: ["ES2022", "DOM", "DOM.Iterable"],
       types: ["vite/client"],
       strict: true,
@@ -104,17 +220,7 @@ export default defineConfig({
 `;
 
   const mainTs = `import { jumby } from "${SDK_PACKAGE_NAME}";
-
-function resolveShellOrigin(): string | undefined {
-  if (import.meta.env.DEV && typeof document !== "undefined" && document.referrer) {
-    try {
-      return new URL(document.referrer).origin;
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-}
+${viteSdkConfig}
 
 async function bootstrap(): Promise<void> {
   const root = document.getElementById("app");
@@ -127,7 +233,7 @@ async function bootstrap(): Promise<void> {
   let started = false;
 
   const session = await jumby.initialize({
-    gameId: "${slug}",
+    gameId: gameId ?? slug,
     shellOrigin: resolveShellOrigin(),
   });
 
@@ -218,20 +324,10 @@ dist/
   };
 }
 
-function buildThreeMainTs(name: string, slug: string): string {
+function buildThreeMainTs(name: string): string {
   return `import * as THREE from "three";
 import { jumby } from "${SDK_PACKAGE_NAME}";
-
-function resolveShellOrigin(): string | undefined {
-  if (import.meta.env.DEV && typeof document !== "undefined" && document.referrer) {
-    try {
-      return new URL(document.referrer).origin;
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-}
+${viteSdkConfig}
 
 async function bootstrap(): Promise<void> {
   const root = document.getElementById("app");
@@ -249,7 +345,7 @@ async function bootstrap(): Promise<void> {
   let muted = false;
 
   await jumby.initialize({
-    gameId: "${slug}",
+    gameId: gameId ?? slug,
     shellOrigin: resolveShellOrigin(),
   });
 
@@ -331,19 +427,10 @@ void bootstrap();
 `;
 }
 
-function buildMultiplayerMainTs(name: string, slug: string): string {
+function buildMultiplayerMainTs(name: string): string {
   return `import { jumby, type MultiplayerRoom } from "${SDK_PACKAGE_NAME}";
 
-function resolveShellOrigin(): string | undefined {
-  if (import.meta.env.DEV && typeof document !== "undefined" && document.referrer) {
-    try {
-      return new URL(document.referrer).origin;
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-}
+${viteSdkConfig}
 
 async function bootstrap(): Promise<void> {
   const root = document.getElementById("app");
@@ -359,7 +446,7 @@ async function bootstrap(): Promise<void> {
   const messages: string[] = [];
 
   const session = await jumby.initialize({
-    gameId: "${slug}",
+    gameId: gameId ?? slug,
     shellOrigin: resolveShellOrigin(),
   });
 
@@ -494,7 +581,7 @@ void bootstrap();
 }
 
 function buildEngineTemplate(
-  template: Exclude<SupportedTemplate, "minimal">,
+  template: Exclude<SupportedTemplate, "html" | "minimal">,
   name: string,
   slug: string,
   sdkSpecifier = DEFAULT_SDK_VERSION,
@@ -536,9 +623,9 @@ function buildEngineTemplate(
   const mainFile = base.files.find((f) => f.relativePath === "src/main.ts");
   if (mainFile) {
     if (template === "three") {
-      mainFile.content = buildThreeMainTs(name, slug);
+      mainFile.content = buildThreeMainTs(name);
     } else if (template === "multiplayer") {
-      mainFile.content = buildMultiplayerMainTs(name, slug);
+      mainFile.content = buildMultiplayerMainTs(name);
     }
   }
 
@@ -564,6 +651,9 @@ export function generateTemplateBundle(params: {
   sdkSpecifier?: string;
   protocolSpecifier?: string;
 }): TemplateBundle {
+  if (params.template === "html") {
+    return buildHtmlTemplate(params.name, params.slug);
+  }
   if (params.template === "minimal") {
     return buildMinimalTemplate(
       params.name,

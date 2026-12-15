@@ -26,9 +26,9 @@ npm run build
 
 # 3. Point `jumby init` at the local SDK package (via env var or --sdk-path)
 export JUMBY_SDK_PATH="$(pwd)/packages/game-sdk"
-jumby init my-game --yes
+jumby init my-game --yes --template minimal
 # Or pass --sdk-path directly:
-jumby init my-game --yes --sdk-path /path/to/jumby-sdk/packages/game-sdk
+jumby init my-game --yes --template minimal --sdk-path /path/to/jumby-sdk/packages/game-sdk
 ```
 
 Once published to npm:
@@ -52,10 +52,10 @@ Default live endpoints point to the Jumby Cloudflare Workers (`https://jumby-api
 ### Project Initialization
 
 ```bash
-# Scaffold a minimal Vite + TypeScript game project in a new folder
+# Scaffold a plain HTML + JavaScript game with no install or build step
 jumby init my-game
 
-# Non-interactive mode for AI agents / CI
+# Opt in to Vite + TypeScript
 jumby init my-game --yes --name "Space Runner" --template minimal
 
 # Three.js or Multiplayer starters
@@ -63,14 +63,16 @@ jumby init my-3d-game --yes --template three
 jumby init my-mp-game --yes --template multiplayer
 
 # Pre-npm local SDK installation
-jumby init my-game --yes --sdk-path /path/to/jumby-sdk/packages/game-sdk
+jumby init my-game --yes --template minimal --sdk-path /path/to/jumby-sdk/packages/game-sdk
 
 # In an existing project with package.json: only adds jumby.config.json
 # and installs @jumby/game-sdk without touching your game code
 jumby init --yes
 ```
 
-The default `minimal` template scaffolds a Vite + TypeScript project (`index.html`, `src/main.ts`, `vite.config.ts`, `jumby.config.json`) using the v1 `@jumby/game-sdk` singleton (`import { jumby } from "@jumby/game-sdk"`) with `jumby.initialize`, lifecycle calls (`ready`, `start`), and shell hooks (`game.pause`, `game.resume`, `game.audioMute`), with no rendering library or `<canvas>` assumed. Supported `--template` values: `minimal`, `react`, `phaser`, `pixi`, `three`, `multiplayer`.
+The default `html` template serves and publishes the files in `game/` as-is. Edit `game/index.html` and `game/main.js`, and keep private or project-only files outside `game/`. The page loads the [hosted v1 SDK](https://jumby-runtime.spryntworks-support.workers.dev/sdk/v1/jumby-sdk.global.js) as `window.JumbySDK`. The CLI updates the generated `game/jumby-game-id.js` on publish; don't edit it by hand.
+
+Supported `--template` values: `html`, `minimal`, `react`, `phaser`, `pixi`, `three`, `multiplayer`. All templates other than `html` use Vite + TypeScript and read the game ID from `jumby.config.json`. The `minimal` template has no rendering library or canvas.
 
 ### Local Development
 
@@ -88,7 +90,7 @@ To test multiplayer locally: run `jumby dev`, open `http://127.0.0.1:4173`, and 
 jumby validate [--strict] [--skip-build-check] [--json]
 ```
 
-Checks `jumby.config.json` (including optional `leaderboards`), `@jumby/game-sdk` v1 dependency and initialization/lifecycle/shell-hook wiring, build output & entry HTML, artifact asset-path rules, relative asset paths, file limits, forbidden files, symlinks, and configured assets.
+Checks `jumby.config.json` (including optional `leaderboards`), SDK installation (for npm-based projects) and initialization/lifecycle/shell-hook wiring, build output & entry HTML, artifact asset-path rules, relative asset paths, file limits, forbidden files, symlinks, and configured assets.
 
 ### Build
 
@@ -96,7 +98,7 @@ Checks `jumby.config.json` (including optional `leaderboards`), `@jumby/game-sdk
 jumby build [--validate] [--json]
 ```
 
-Runs `build.command` from `jumby.config.json` and verifies `build.output` and `entry`.
+Runs `build.command` from `jumby.config.json` and verifies `build.output` and `entry`. For a static project, set `build.command` to `null` to verify and serve the output directory without running a build command.
 
 ### Publish
 
@@ -104,7 +106,9 @@ Runs `build.command` from `jumby.config.json` and verifies `build.output` and `e
 jumby publish [--dry-run] [--skip-build] [--draft] [--archive] [--version <semver>] [--json]
 ```
 
-Runs `build` and local `validate` checks, ensures the game exists (`POST /v1/games`), syncs configured metadata and `splash` settings (`PATCH /v1/games/:gameId`) and cover image (`PUT /v1/games/:gameId/cover`), uploads build artifacts directly to R2 via signed URLs (`POST /v1/games/:gameId/artifacts`, with automatic ZIP fallback via `POST /v1/games/:gameId/uploads`), registers the build (`POST /v1/games/:gameId/builds`), and advances build state (`uploaded` -> `validating` -> `published` via `PATCH /v1/builds/:buildId`).
+If `jumby.config.json` has no `gameId`, publish creates the game (`POST /v1/games`) and saves the assigned ID before running the build. Use `--dry-run` to build, validate, and package locally without creating a game or uploading files. Use `--skip-build` only when your existing output is ready to upload.
+
+After building and validating, publish syncs configured metadata and `splash` settings (`PATCH /v1/games/:gameId`) and cover image (`PUT /v1/games/:gameId/cover`), uploads build artifacts directly to R2 via signed URLs (`POST /v1/games/:gameId/artifacts`, with automatic ZIP fallback via `POST /v1/games/:gameId/uploads`), registers the build (`POST /v1/games/:gameId/builds`), and advances build state (`uploaded` -> `validating` -> `published` via `PATCH /v1/builds/:buildId`).
 
 ## `jumby.config.json`
 
