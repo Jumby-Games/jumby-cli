@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -115,6 +115,72 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     expect(report.errorCount).toBe(0);
     expect(report.warningCount).toBe(0);
     expect(report.stats?.fileCount).toBe(2);
+  });
+
+  it('enforces jumby.levels usage when progression is "levels" and leaves non-level games unaffected', async () => {
+    const dir = await makeTempDir();
+    await runInit({
+      cwd: dir,
+      name: "Level Puzzle",
+      yes: true,
+      skipInstall: true,
+    });
+
+    await mkdir(path.join(dir, "dist"), { recursive: true });
+    await writeFile(
+      path.join(dir, "dist/index.html"),
+      '<!doctype html><html><body><div id="app"></div></body></html>'
+    );
+
+    const configPath = path.join(dir, "jumby.config.json");
+    const mainPath = path.join(dir, "src/main.ts");
+    const baseConfig = JSON.parse(
+      await readFile(configPath, "utf8")
+    ) as Record<string, unknown>;
+
+    // Non-level game with progression: "none" passes without jumby.levels
+    await writeFile(
+      configPath,
+      JSON.stringify({ ...baseConfig, progression: "none" }, null, 2)
+    );
+    const noneReport = await runValidate({ cwd: dir, quiet: true });
+    expect(noneReport.valid).toBe(true);
+    expect(noneReport.issues.map((i) => i.code)).not.toContain("SDK_LEVELS_MISSING");
+
+    // Level game without jumby.levels (even with custom levels.start()) fails with SDK_LEVELS_MISSING
+    await writeFile(
+      configPath,
+      JSON.stringify({ ...baseConfig, progression: "levels" }, null, 2)
+    );
+    const originalMain = await readFile(mainPath, "utf8");
+    await writeFile(
+      mainPath,
+      `${originalMain}\nconst levels = { start: () => {} }; levels.start();\n`
+    );
+    const missingLevelsReport = await runValidate({ cwd: dir, quiet: true });
+    expect(missingLevelsReport.valid).toBe(false);
+    const levelsIssue = missingLevelsReport.issues.find(
+      (i) => i.code === "SDK_LEVELS_MISSING"
+    );
+    expect(levelsIssue?.severity).toBe("error");
+
+    // Level game calling jumby.levels.configure/start/complete passes
+    await writeFile(
+      mainPath,
+      `${originalMain}\njumby.levels.configure({ mode: "sequential", levels: [{ id: "1" }] });\njumby.levels.start("1");\njumby.levels.complete("1", { stars: 3 });\n`
+    );
+    const directReport = await runValidate({ cwd: dir, quiet: true });
+    expect(directReport.valid).toBe(true);
+    expect(directReport.issues.map((i) => i.code)).not.toContain("SDK_LEVELS_MISSING");
+
+    // Level game using destructured `const { levels } = jumby; levels.current()` also passes
+    await writeFile(
+      mainPath,
+      `${originalMain}\nconst { levels } = jumby;\nvoid levels.current();\n`
+    );
+    const aliasedReport = await runValidate({ cwd: dir, quiet: true });
+    expect(aliasedReport.valid).toBe(true);
+    expect(aliasedReport.issues.map((i) => i.code)).not.toContain("SDK_LEVELS_MISSING");
   });
 
   it("flags missing build output, forbidden files, invalid artifact paths, symlink escapes, and absolute asset paths", async () => {

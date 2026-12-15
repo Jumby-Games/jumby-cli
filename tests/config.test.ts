@@ -168,6 +168,44 @@ describe("config", () => {
     expect(joined).toContain("tags");
   });
 
+  it("validates optional progression field (none | levels) and rejects invalid values", async () => {
+    const dir = await makeTempDir();
+    const levelsCfg = createDefaultConfig({
+      name: "Puzzle Quest",
+      progression: "levels",
+    });
+    await writeConfig(dir, levelsCfg);
+    const loadedLevels = await loadConfig(dir);
+    expect(loadedLevels.errors).toEqual([]);
+    expect(loadedLevels.config?.progression).toBe("levels");
+
+    const noneCfg = createDefaultConfig({
+      name: "Endless Arcade",
+      progression: "none",
+    });
+    await writeConfig(dir, noneCfg);
+    const loadedNone = await loadConfig(dir);
+    expect(loadedNone.errors).toEqual([]);
+    expect(loadedNone.config?.progression).toBe("none");
+
+    await writeFile(
+      path.join(dir, "jumby.config.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        name: "Bad Progression",
+        slug: "bad-progression",
+        progression: "chapters",
+        engine: "custom",
+        entry: "dist/index.html",
+        sdk: { package: "@jumby/game-sdk", version: "^1.0.0" },
+        build: { command: "npm run build", output: "dist" },
+      })
+    );
+    const loadedInvalid = await loadConfig(dir);
+    expect(loadedInvalid.config).toBeUndefined();
+    expect(loadedInvalid.errors.join("\n")).toContain("progression");
+  });
+
   it("reports schema errors for invalid config values", async () => {
     const dir = await makeTempDir();
     await writeFile(

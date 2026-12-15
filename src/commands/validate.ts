@@ -110,6 +110,14 @@ interface PackageJsonShape {
   devDependencies?: Record<string, string>;
 }
 
+const LEVELS_METHODS_PATTERN =
+  "(?:configure|current|get|start|complete|fail|unlock|getStreak|saveCheckpoint|getCheckpoint|clearCheckpoint|unlockHint|skip)";
+const DIRECT_LEVELS_CALL_REGEX = new RegExp(
+  `(?:\\b(?:jumby|sdk)|window\\.JumbySDK)\\.levels\\.${LEVELS_METHODS_PATTERN}\\s*\\(`
+);
+const ALIASED_LEVELS_BINDING_REGEX =
+  /(?:const|let|var)\s+(?:(\w+)\s*=\s*(?:jumby|sdk)\.levels\b|\{\s*[^}]*\blevels\b(?:\s*:\s*(\w+))?[^}]*\}\s*=\s*(?:jumby|sdk)\b)/;
+
 async function inspectSdkIntegration(
   projectDir: string,
   outputDir?: string
@@ -118,6 +126,7 @@ async function inspectSdkIntegration(
   hasInitializeCall: boolean;
   hasLifecycleCall: boolean;
   hasShellHooks: boolean;
+  hasLevelsCall: boolean;
 }> {
   const dirsToScan: string[] = [];
   const srcDir = path.join(projectDir, "src");
@@ -132,6 +141,7 @@ async function inspectSdkIntegration(
   let hasInitializeCall = false;
   let hasLifecycleCall = false;
   let hasShellHooks = false;
+  let hasLevelsCall = false;
 
   for (const dir of dirsToScan) {
     const collected = await collectDirectoryFiles(dir);
@@ -173,6 +183,23 @@ async function inspectSdkIntegration(
       ) {
         hasShellHooks = true;
       }
+      if (!hasLevelsCall) {
+        if (DIRECT_LEVELS_CALL_REGEX.test(content)) {
+          hasLevelsCall = true;
+        } else {
+          const aliasMatch = content.match(ALIASED_LEVELS_BINDING_REGEX);
+          if (aliasMatch) {
+            const alias = aliasMatch[1] ?? aliasMatch[2] ?? "levels";
+            const escapedAlias = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const aliasedCallRegex = new RegExp(
+              `\\b${escapedAlias}\\.${LEVELS_METHODS_PATTERN}\\s*\\(`
+            );
+            if (aliasedCallRegex.test(content)) {
+              hasLevelsCall = true;
+            }
+          }
+        }
+      }
     }
   }
 
@@ -181,6 +208,7 @@ async function inspectSdkIntegration(
     hasInitializeCall,
     hasLifecycleCall,
     hasShellHooks,
+    hasLevelsCall,
   };
 }
 
@@ -310,6 +338,16 @@ export async function runValidate(
         hint: 'Register `jumby.on("game.pause", ...)` and `jumby.on("game.audioMute", ...)` so shell overlays and ads pause/mute cleanly.',
       });
     }
+  }
+
+  if (config?.progression === "levels" && !sdkScan.hasLevelsCall) {
+    issues.push({
+      code: "SDK_LEVELS_MISSING",
+      severity: "error",
+      message:
+        'jumby.config.json declares "progression": "levels", but no `jumby.levels` calls (`configure`, `start`, `complete`, `current`, etc.) were found in src/ or build output.',
+      hint: "Use `jumby.levels.configure(...)`, `jumby.levels.start(id)`, and `jumby.levels.complete(id, metrics?)` (or `jumby.levels.current()`) to track level progression, or remove `progression` if this is not a level-based game.",
+    });
   }
 
   // Validate build output & entry point

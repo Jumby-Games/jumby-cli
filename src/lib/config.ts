@@ -27,6 +27,10 @@ export const splashConfigSchema = z
 
 export type SplashConfig = z.infer<typeof splashConfigSchema>;
 
+export const progressionModeSchema = z.enum(["none", "levels"]);
+
+export type ProgressionMode = z.infer<typeof progressionModeSchema>;
+
 export const leaderboardDefinitionSchema = z.object({
   id: z
     .string()
@@ -92,6 +96,7 @@ export const jumbyConfigSchema = z
       .transform((tags) => [...new Set(tags)])
       .optional(),
     splash: splashConfigSchema.optional(),
+    progression: progressionModeSchema.optional(),
     engine: z.string().trim().min(1).default("custom"),
     entry: z
       .string()
@@ -165,6 +170,7 @@ export function createDefaultConfig(params: {
   buildOutput?: string;
   entry?: string;
   sdkVersion?: string;
+  progression?: ProgressionMode;
   leaderboards?: LeaderboardDefinition[];
 }): JumbyConfig {
   const output = params.buildOutput ?? "dist";
@@ -182,6 +188,7 @@ export function createDefaultConfig(params: {
       command: params.buildCommand ?? "npm run build",
       output,
     },
+    ...(params.progression ? { progression: params.progression } : {}),
     ...(params.leaderboards ? { leaderboards: params.leaderboards } : {}),
   };
 }
