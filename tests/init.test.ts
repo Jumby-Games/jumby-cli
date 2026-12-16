@@ -34,11 +34,12 @@ describe("jumby init", () => {
     expect(result.config.build).toEqual({ command: null, output: "game" });
     expect(result.config.entry).toBe("game/index.html");
     const html = await readFile(path.join(dir, result.config.entry), "utf8");
-    expect(html).toContain('src="https://jumby-runtime.spryntworks-support.workers.dev/sdk/v1/jumby-sdk.global.js"');
+    expect(html).toContain('src="https://runtime.jumby.app/sdk/v1/jumby-sdk.global.js"');
     const main = await readFile(path.join(dir, "game/main.js"), "utf8");
     expect(main).toContain("window.JumbySDK");
     expect(main).toContain("gameId: window.JumbyGameId");
     expect(main).toContain("shellOrigin: resolveShellOrigin()");
+    expect(main).toContain('return "https://jumby.games";');
   });
 
   it("scaffolds a minimal Vite + TypeScript project using v1 jumby singleton and no canvas or rendering library", async () => {
@@ -88,6 +89,7 @@ describe("jumby init", () => {
     expect(mainTs).toContain('import { jumby } from "@jumby/game-sdk"');
     expect(mainTs).toContain('from "../jumby.config.json"');
     expect(mainTs).toContain("jumby.initialize");
+    expect(mainTs).toContain('return "https://jumby.games";');
     expect(mainTs).toContain("jumby.ready()");
     expect(mainTs).toContain("jumby.start()");
     expect(mainTs).toContain('jumby.on("game.pause"');
