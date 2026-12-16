@@ -1,11 +1,7 @@
-export const DEFAULT_API_URL =
-  "https://jumby-api.spryntworks-support.workers.dev";
-export const DEFAULT_STUDIO_URL =
-  "https://jumby-web.spryntworks-support.workers.dev/studio";
-export const DEFAULT_SHELL_ORIGIN =
-  "https://jumby-web.spryntworks-support.workers.dev";
-export const DEFAULT_PLAY_BASE_URL =
-  "https://jumby-web.spryntworks-support.workers.dev/games";
+export const DEFAULT_API_URL = "https://api.jumby.games";
+export const DEFAULT_STUDIO_URL = "https://jumby.games/studio";
+export const DEFAULT_SHELL_ORIGIN = "https://jumby.games";
+export const DEFAULT_PLAY_BASE_URL = "https://jumby.games/games";
 
 export const CONFIG_FILENAME = "jumby.config.json";
 export const CREDENTIALS_FILENAME = "credentials.json";
@@ -17,7 +13,7 @@ export const SDK_MAJOR_VERSION = 1 as const;
 export const SDK_PACKAGE_NAME = "@jumby/game-sdk";
 export const DEFAULT_SDK_VERSION = "^1.0.0";
 export const HOSTED_SDK_URL =
-  "https://jumby-runtime.spryntworks-support.workers.dev/sdk/v1/jumby-sdk.global.js";
+  "https://runtime.jumby.app/sdk/v1/jumby-sdk.global.js";
 export const STATIC_GAME_ID_SCRIPT = "jumby-game-id.js";
 
 export const DEFAULT_MAX_BUNDLE_SIZE_BYTES = 50 * 1024 * 1024;

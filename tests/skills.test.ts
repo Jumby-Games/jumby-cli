@@ -60,6 +60,19 @@ describe("jumby skills", () => {
     expect(log).toHaveBeenCalledWith(expect.stringContaining(summary.slug));
   });
 
+  it("falls back to the production API when there is no override or saved URL", async () => {
+    vi.stubEnv("JUMBY_API_URL", undefined);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    fetchFn.mockResolvedValueOnce(Response.json({ skills: [summary] }));
+
+    await runCli("list");
+
+    expect(fetchFn).toHaveBeenCalledWith(
+      "https://api.jumby.games/v1/skills",
+      expect.objectContaining({ method: "GET" })
+    );
+  });
+
   it("outputs the complete list as JSON and uses the saved API URL without its token", async () => {
     const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     vi.stubEnv("JUMBY_API_URL", undefined);

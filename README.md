@@ -1,6 +1,6 @@
 # @jumby/cli
 
-Official CLI for creating, developing, validating, building, and publishing browser games on [Jumby](https://jumby.gg).
+Official CLI for creating, developing, validating, building, and publishing browser games on [Jumby](https://jumby.games). See the [Jumby docs](https://docs.jumby.games) for platform and SDK guides.
 
 ## Installation
 
@@ -47,7 +47,7 @@ jumby logout
 jumby whoami [--offline] [--json]
 ```
 
-Default live endpoints point to the Jumby Cloudflare Workers (`https://jumby-api.spryntworks-support.workers.dev` and `https://jumby-web.spryntworks-support.workers.dev`). You can also authenticate non-interactively in CI or AI coding agents via `JUMBY_TOKEN` (or `JUMBY_API_KEY`) and override the API endpoint with `JUMBY_API_URL`.
+The CLI defaults to `https://api.jumby.games` for the API and `https://jumby.games` for web links. You can also authenticate non-interactively in CI or AI coding agents via `JUMBY_TOKEN` (or `JUMBY_API_KEY`) and override the API endpoint with `JUMBY_API_URL`.
 
 ### Skills
 
@@ -82,7 +82,7 @@ jumby init my-game --yes --template minimal --sdk-path /path/to/jumby-sdk/packag
 jumby init --yes
 ```
 
-The default `html` template serves and publishes the files in `game/` as-is. Edit `game/index.html` and `game/main.js`, and keep private or project-only files outside `game/`. The page loads the [hosted v1 SDK](https://jumby-runtime.spryntworks-support.workers.dev/sdk/v1/jumby-sdk.global.js) as `window.JumbySDK`. The CLI updates the generated `game/jumby-game-id.js` on publish; don't edit it by hand.
+The default `html` template serves and publishes the files in `game/` as-is. Edit `game/index.html` and `game/main.js`, and keep private or project-only files outside `game/`. The page loads the [hosted v1 SDK](https://runtime.jumby.app/sdk/v1/jumby-sdk.global.js) as `window.JumbySDK`. The CLI updates the generated `game/jumby-game-id.js` on publish; don't edit it by hand.
 
 Supported `--template` values: `html`, `minimal`, `react`, `phaser`, `pixi`, `three`, `multiplayer`. All templates other than `html` use Vite + TypeScript and read the game ID from `jumby.config.json`. The `minimal` template has no rendering library or canvas.
 
