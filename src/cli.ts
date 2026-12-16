@@ -8,6 +8,7 @@ import { runInit, type PackageManager } from "./commands/init.js";
 import { runLogin } from "./commands/login.js";
 import { runLogout } from "./commands/logout.js";
 import { runPublish } from "./commands/publish.js";
+import { runSkillsList, runSkillsRead } from "./commands/skills.js";
 import { runValidate } from "./commands/validate.js";
 import { runWhoami } from "./commands/whoami.js";
 import { JumbyApiError } from "./lib/api-client.js";
@@ -62,6 +63,28 @@ export function createProgram(): Command {
         offline: opts.offline,
         json: opts.json,
       });
+    });
+
+  const skills = program
+    .command("skills")
+    .description("Discover and read Jumby skills (no login required)");
+
+  skills
+    .command("list")
+    .description("List available skills and their referenced files")
+    .option("--api-url <url>", "Jumby API base URL")
+    .option("--json", "Output result as JSON")
+    .action(async (opts) => {
+      await runSkillsList({ apiUrl: opts.apiUrl, json: opts.json });
+    });
+
+  skills
+    .command("read <slug> [file...]")
+    .description("Print skill Markdown and any requested referenced files")
+    .option("--api-url <url>", "Jumby API base URL")
+    .option("--json", "Output result as JSON")
+    .action(async (slug: string, files: string[], opts) => {
+      await runSkillsRead(slug, files, { apiUrl: opts.apiUrl, json: opts.json });
     });
 
   program

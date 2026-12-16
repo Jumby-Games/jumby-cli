@@ -37,6 +37,19 @@ export interface DeviceAuthPollResponse {
   user?: AuthUser;
 }
 
+export interface SkillSummary {
+  slug: string;
+  title: string;
+  description: string;
+  whenToUse: string;
+  referencedFiles: string[];
+}
+
+export interface SkillDetail extends SkillSummary {
+  markdown: string;
+  files: { path: string; markdown: string }[];
+}
+
 export interface GameMetadataPatch {
   description?: string | null;
   category?: string | null;
@@ -198,6 +211,19 @@ export class JumbyApiClient {
     }
 
     return parsed as T;
+  }
+
+  async listSkills(): Promise<{ skills: SkillSummary[] }> {
+    return this.requestJson("GET", "/v1/skills");
+  }
+
+  async readSkill(slug: string, files: string[] = []): Promise<{ skill: SkillDetail }> {
+    const params = new URLSearchParams();
+    if (files.length) {
+      params.set(files.length === 1 ? "file" : "files", files.join(","));
+    }
+    const query = files.length ? `?${params}` : "";
+    return this.requestJson("GET", `/v1/skills/${encodeURIComponent(slug)}${query}`);
   }
 
   async getMe(): Promise<AuthUser> {
