@@ -49,6 +49,18 @@ jumby whoami [--offline] [--json]
 
 Default live endpoints point to the Jumby Cloudflare Workers (`https://jumby-api.spryntworks-support.workers.dev` and `https://jumby-web.spryntworks-support.workers.dev`). You can also authenticate non-interactively in CI or AI coding agents via `JUMBY_TOKEN` (or `JUMBY_API_KEY`) and override the API endpoint with `JUMBY_API_URL`.
 
+### Skills
+
+```bash
+jumby skills list [--json]
+jumby skills read <slug> [file...] [--json]
+jumby skills read jumby-game-validation player-funnel.md
+```
+
+List available skills, when to use them, and their referenced files. Read a skill's full Markdown and optionally append one or more referenced files by passing their paths after the slug. Use `--json` for structured output.
+
+No login or game project is required. Both commands honor `--api-url <url>`, `JUMBY_API_URL`, or the API URL saved by `jumby login`, in that order, before falling back to the default.
+
 ### Project Initialization
 
 ```bash
