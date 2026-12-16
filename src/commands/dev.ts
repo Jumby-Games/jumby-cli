@@ -12,6 +12,12 @@ import {
 } from "../lib/constants.js";
 import { CliError, logInfo, logSuccess } from "../lib/output.js";
 import { LocalMultiplayerHub } from "../lib/local-multiplayer.js";
+import {
+  playtestAssetPath,
+  playtestAssetTypes,
+  playtestIcon,
+  playtestStyles,
+} from "../lib/playtest-theme.js";
 import { createStaticGameServer } from "../lib/static-server.js";
 
 export interface LocalShellServer {
@@ -51,95 +57,82 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${safeName} — Jumby Playtest</title>
-    <style>
-      :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101116; color: #f0eff5; }
-      * { box-sizing: border-box; }
-      [hidden] { display: none !important; }
-      body { margin: 0; display: grid; grid-template-rows: auto minmax(16rem, 1fr) auto; gap: 0.75rem; min-height: 100dvh; height: 100dvh; padding: 0.75rem; }
-      header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; flex-wrap: wrap; border: 1px solid #2b2c38; border-radius: 1.5rem; background: #191a22; padding: 0.35rem 0.65rem 0.35rem 0.9rem; }
-      .brand { display: flex; align-items: baseline; gap: 0.65rem; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
-      .brand strong { font-size: 0.9rem; color: #d5ccff; }
-      .brand span, .hint { font-size: 0.8rem; color: #b1afc0; }
-      .controls { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
-      button, select, input[type=number] { background: #23242e; color: inherit; border: 1px solid #393a49; border-radius: 999px; padding: 0.32rem 0.65rem; font: inherit; font-size: 0.78rem; }
-      button { cursor: pointer; }
-      button:hover:not(:disabled), button[aria-pressed=true] { background: #3d345a; border-color: #7664a2; }
-      button:disabled { opacity: 0.45; cursor: not-allowed; }
-      select { max-width: 11rem; }
-      input[type=number] { width: 5rem; }
-      .viewport { display: flex; border: 1px solid #393a49; border-radius: 999px; padding: 2px; }
-      .viewport button:not([aria-pressed=true]):not(:hover) { background: transparent; border-color: transparent; }
-      #inspector-btn { display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; }
-      .health-dot { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: #fb7185; }
-      #inspector-btn.healthy .health-dot { background: #5ee9a7; }
-      .workspace { position: relative; display: grid; place-items: center; min-width: 0; }
-      .stage { position: relative; width: 100%; height: 100%; overflow: hidden; border: 1px solid #2b2c38; border-radius: 1rem; background: #000; }
-      .stage.mobile { max-width: 390px; max-height: 844px; border-radius: 1.6rem; }
-      iframe { display: block; border: 0; width: 100%; height: 100%; }
-      .overlay { position: absolute; inset: 0; background: rgba(10, 12, 18, 0.84); display: none; flex-direction: column; align-items: center; justify-content: center; gap: 0.75rem; text-align: center; padding: 1.5rem; z-index: 10; }
-      .overlay.visible { display: flex; }
-      aside { position: absolute; z-index: 20; inset: 0 0 0 auto; width: min(100%, 340px); border: 1px solid #393a49; border-radius: 1rem; background: #191a22; box-shadow: -0.5rem 0 2rem #0007; display: flex; flex-direction: column; overflow: auto; }
-      aside h2, aside h3 { margin: 0; padding: 0.65rem 0.8rem; font-size: 0.8rem; border-bottom: 1px solid #2b2c38; }
-      .dev-toggles { padding: 0.65rem 0.8rem; border-bottom: 1px solid #2b2c38; display: flex; flex-direction: column; gap: 0.4rem; font-size: 0.78rem; color: #d5d3e2; }
-      .dev-toggles label { display: flex; align-items: center; gap: 0.4rem; cursor: pointer; }
-      .dev-toggles a { color: #d5ccff; }
-      #log { flex: 1; overflow: auto; min-height: 5rem; padding: 0.5rem 0.75rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.73rem; line-height: 1.45; }
-      .entry { margin-bottom: 0.4rem; padding-bottom: 0.4rem; border-bottom: 1px solid #1e222b; word-break: break-word; }
-      .tag { color: #c4b5fd; font-weight: 600; }
-      .tag.warn { color: #fbbf24; }
-      .notes { display: grid; gap: 0.35rem; border: 1px solid #2b2c38; border-radius: 1rem; background: #191a22; padding: 0.5rem 0.75rem; }
-      .notes label { font-size: 0.85rem; font-weight: 600; }
-      #copy-notes-btn { margin-inline-start: auto; }
-      textarea { width: 100%; resize: vertical; min-height: 2.5rem; max-height: 24dvh; border: 1px solid #393a49; border-radius: 0.5rem; background: #13141b; color: inherit; font: inherit; font-size: 0.85rem; padding: 0.35rem 0.5rem; }
-      #playtest-feedback { position: absolute; z-index: 15; inset: auto 0.75rem 0.75rem auto; max-width: calc(100% - 1.5rem); font-size: 0.8rem; padding: 0.45rem 0.7rem; border: 1px solid #393a49; border-radius: 0.6rem; background: #191a22; }
-      #playtest-feedback:empty { padding: 0; border: 0; }
-    </style>
+    <style>${playtestStyles}</style>
   </head>
   <body>
-    <header>
-      <div class="brand">
-        <strong>Jumby Playtest</strong>
-        <span>${safeName}</span>
+    <header class="bar">
+      <img class="logo" src="${playtestAssetPath}jumby-logo.svg" alt="Jumby" width="84" height="43" />
+      <span class="slash" aria-hidden="true">/</span>
+      <div class="identity">
+        <h1 title="${safeName.replace(/"/g, "&quot;")}">${safeName}</h1>
+        <span class="badge">Playtest</span>
       </div>
-      <div class="controls" role="group" aria-label="Playtest controls">
-        <div class="viewport" role="group" aria-label="Viewport">
-          <button id="desktop-btn" type="button" aria-pressed="true">Desktop</button>
-          <button id="mobile-btn" type="button" aria-pressed="false">Mobile</button>
-        </div>
-        <button id="mute-btn" type="button" aria-pressed="false">Mute</button>
-        <button id="pause-btn" type="button" disabled>Pause</button>
-        <button id="reset-save-btn" type="button" disabled>Reset Save</button>
-        <div id="level-controls" class="controls" hidden>
-          <select id="level-picker" aria-label="Level Picker"></select>
-          <button id="jump-btn" type="button">Play Level</button>
-          <button id="unlock-all-btn" type="button">Unlock All</button>
-        </div>
-        <div id="economy-controls" class="controls" hidden>
-          <select id="currency-picker" aria-label="Currency"></select>
-          <input id="currency-amount" type="number" min="1" step="1" value="100" aria-label="Currency amount" />
-          <button id="grant-currency-btn" type="button">Grant Currency</button>
-        </div>
-        <button id="second-tab-btn" type="button" title="Open a second local shell tab to test multiplayer" hidden>Open 2nd Tab</button>
-        <button id="inspector-btn" type="button" aria-label="Inspector" aria-expanded="false" aria-controls="inspector" title="Inspector: loading"><span class="health-dot" aria-hidden="true"></span></button>
-      </div>
+      <button id="inspector-btn" type="button" aria-label="Inspector" aria-expanded="false" aria-controls="inspector" title="Inspector: loading"><span class="health-dot" aria-hidden="true"></span></button>
     </header>
-    <div class="workspace">
-      <div id="stage" class="stage">
-        <iframe
-          id="game-frame"
-          title="${safeName.replace(/"/g, "&quot;")} game"
-          src="${safeUrl}"
-          sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"
-          allow="autoplay; fullscreen; gamepad"
-        ></iframe>
-        <div id="shell-overlay" class="overlay" role="status">
-          <div id="overlay-title" style="font-size:1.1rem;font-weight:600">Paused</div>
-          <div id="overlay-actions" class="controls"></div>
+    <main class="workspace">
+      <div class="play-area">
+        <div id="stage" class="stage">
+          <div class="screen">
+            <iframe
+              id="game-frame"
+              title="${safeName.replace(/"/g, "&quot;")} game"
+              src="${safeUrl}"
+              sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"
+              allow="autoplay; fullscreen; gamepad"
+            ></iframe>
+            <div id="shell-overlay" class="overlay" role="status">
+              <div id="overlay-title">Paused</div>
+              <div id="overlay-actions" class="controls"></div>
+            </div>
+          </div>
         </div>
       </div>
+      <nav class="dock" aria-label="Playtest controls">
+        <div class="viewport" role="group" aria-label="Viewport">
+          <button id="desktop-btn" type="button" aria-label="Desktop" title="Desktop" aria-pressed="true">${playtestIcon("desktop")}</button>
+          <button id="mobile-btn" type="button" aria-label="Mobile" title="Mobile" aria-pressed="false">${playtestIcon("mobile")}</button>
+        </div>
+        <span class="divider" aria-hidden="true"></span>
+        <button id="pause-btn" type="button" aria-label="Pause" title="Pause" aria-pressed="false" disabled>${playtestIcon("pause")}${playtestIcon("play", true)}</button>
+        <button id="mute-btn" type="button" aria-label="Mute" title="Mute" aria-pressed="false">${playtestIcon("volume")}${playtestIcon("muted", true)}</button>
+        <button id="reset-save-btn" type="button" aria-label="Reset Save" title="Reset Save" disabled>${playtestIcon("reset")}</button>
+        <span class="divider" aria-hidden="true"></span>
+        <button id="level-btn" class="level-trigger" type="button" aria-label="Level Picker" title="Level Picker" aria-expanded="false" aria-controls="level-panel" hidden>${playtestIcon("levels")}<span id="level-label">Levels</span>${playtestIcon("up")}</button>
+        <button id="notes-btn" type="button" aria-label="Notes" title="Playtest Notes" aria-expanded="false" aria-controls="notes-panel">${playtestIcon("notes")}</button>
+        <button id="second-tab-btn" type="button" aria-label="Open 2nd Tab" title="Open 2nd Tab" hidden>${playtestIcon("secondTab")}</button>
+      </nav>
       <div id="playtest-feedback" role="status"></div>
+      <aside id="level-panel" class="drawer" role="dialog" aria-labelledby="level-heading" hidden>
+        <div class="drawer-heading">
+          <h2 id="level-heading">Level Picker</h2>
+          <button id="level-close-btn" type="button" aria-label="Close" title="Close">${playtestIcon("close")}</button>
+        </div>
+        <div id="level-controls" class="form" hidden>
+          <label>Level <select id="level-picker" aria-label="Level Picker"></select></label>
+          <div class="controls">
+            <button id="unlock-all-btn" type="button">Unlock All</button>
+            <button id="jump-btn" class="primary" type="button">Play Level</button>
+          </div>
+        </div>
+      </aside>
+      <aside id="notes-panel" class="drawer" role="dialog" aria-labelledby="notes-heading" hidden>
+        <div class="drawer-heading">
+          <h2 id="notes-heading">Playtest Notes</h2>
+          <button id="notes-close-btn" type="button" aria-label="Close" title="Close">${playtestIcon("close")}</button>
+        </div>
+        <div class="form">
+          <label for="playtest-notes">Your note</label>
+          <textarea id="playtest-notes" rows="4" placeholder="What happened? What did you expect?"></textarea>
+          <p id="notes-status" class="hint" role="status">Capture feedback to share with your AI agent.</p>
+          <button id="copy-notes-btn" class="primary" type="button" disabled>Copy Notes</button>
+        </div>
+      </aside>
       <aside id="inspector" aria-labelledby="inspector-heading" hidden>
-        <h2 id="inspector-heading">Inspector · <span id="phase-badge">loading</span></h2>
+        <div class="drawer-heading">
+          <h2 id="inspector-heading">Inspector</h2>
+          <button id="inspector-close-btn" type="button" aria-label="Close" title="Close">${playtestIcon("close")}</button>
+        </div>
+        <p class="health"><span class="health-dot" aria-hidden="true"></span><strong id="health-label">Loading</strong><span class="hint">· <span id="phase-badge">loading</span></span></p>
         <div class="dev-toggles">
           <label><input id="ad-reward-toggle" type="checkbox" checked /> Rewarded ad completes</label>
           <label><input id="ad-cooldown-toggle" type="checkbox" /> Enforce 60s ad cooldown</label>
@@ -149,18 +142,19 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
             <a href="${safeUrl}" target="_blank" rel="noreferrer">Open Game</a>
           </div>
         </div>
-        <h3 class="controls">SDK Event Log <button id="clear-log-btn" type="button">Clear Log</button></h3>
+        <section id="economy-controls" hidden>
+          <h3>Test currency</h3>
+          <div class="form">
+            <label>Currency <select id="currency-picker" aria-label="Currency"></select></label>
+            <label>Amount <input id="currency-amount" type="number" min="1" step="1" value="100" aria-label="Currency amount" /></label>
+            <button id="grant-currency-btn" class="primary" type="button">Grant Currency</button>
+          </div>
+        </section>
+        <h3>SDK Event Log</h3>
+        <div class="controls"><button id="clear-log-btn" type="button">Clear Log</button></div>
         <div id="log"></div>
       </aside>
-    </div>
-    <section class="notes" aria-label="Playtest notes">
-      <div class="controls">
-        <label for="playtest-notes">Playtest notes</label>
-        <span id="notes-status" class="hint" role="status">Capture feedback to share with your AI agent.</span>
-        <button id="copy-notes-btn" type="button" disabled>Copy Notes</button>
-      </div>
-      <textarea id="playtest-notes" rows="2" placeholder="What happened? What did you expect?"></textarea>
-    </section>
+    </main>
     <script id="jumby-local-shell-script">
       (function () {
         const CONFIG = ${shellConfigJson};
@@ -203,7 +197,7 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
         const stage = document.getElementById("stage");
         const logEl = document.getElementById("log");
         const phaseBadge = document.getElementById("phase-badge");
-        const inspector = document.getElementById("inspector");
+        const healthLabel = document.getElementById("health-label");
         const inspectorBtn = document.getElementById("inspector-btn");
         const desktopBtn = document.getElementById("desktop-btn");
         const mobileBtn = document.getElementById("mobile-btn");
@@ -216,6 +210,8 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
         const secondTabBtn = document.getElementById("second-tab-btn");
         const resetSaveBtn = document.getElementById("reset-save-btn");
         const levelControls = document.getElementById("level-controls");
+        const levelBtn = document.getElementById("level-btn");
+        const levelLabel = document.getElementById("level-label");
         const levelPicker = document.getElementById("level-picker");
         const jumpBtn = document.getElementById("jump-btn");
         const unlockAllBtn = document.getElementById("unlock-all-btn");
@@ -231,6 +227,15 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
         const adCooldownToggle = document.getElementById("ad-cooldown-toggle");
         const adResetBtn = document.getElementById("ad-reset-btn");
         const clearLogBtn = document.getElementById("clear-log-btn");
+
+        const panels = [
+          [inspectorBtn, "inspector", "inspector-close-btn"],
+          [levelBtn, "level-panel", "level-close-btn"],
+          [document.getElementById("notes-btn"), "notes-panel", "notes-close-btn"],
+        ].map(([trigger, panelId, closeId]) => ({
+          trigger, panel: document.getElementById(panelId), close: document.getElementById(closeId),
+        }));
+        let openPanel;
 
         const leaderboardMeta = new Map(
           (CONFIG.leaderboards || []).map((lb) => [lb.id, lb])
@@ -303,20 +308,27 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
 
         function updateUi() {
           if (phaseBadge) phaseBadge.textContent = phase;
-          if (sessionId && phase !== "error" && phase !== "loading") {
+          const healthy = sessionId && phase !== "error" && phase !== "loading";
+          if (healthy) {
             inspectorBtn.classList.add("healthy");
           } else {
             inspectorBtn.classList.remove("healthy");
           }
+          if (phase === "error") inspectorBtn.classList.add("error");
+          else inspectorBtn.classList.remove("error");
+          healthLabel.textContent = healthy ? "Healthy" : phase === "error" ? "Needs attention" : "Loading";
           inspectorBtn.title = "Inspector: " + phase;
           resetSaveBtn.disabled = !sessionId;
           if (pauseBtn) {
             pauseBtn.disabled = phase !== "running" && phase !== "paused";
-            pauseBtn.textContent = shellPaused ? "Resume" : "Pause";
+            pauseBtn.title = shellPaused ? "Resume" : "Pause";
+            pauseBtn.setAttribute("aria-label", pauseBtn.title);
+            pauseBtn.setAttribute("aria-pressed", String(shellPaused));
           }
           if (muteBtn) {
             muteBtn.setAttribute("aria-pressed", String(muted));
-            muteBtn.textContent = muted ? "Unmute" : "Mute";
+            muteBtn.title = muted ? "Unmute" : "Mute";
+            muteBtn.setAttribute("aria-label", muteBtn.title);
           }
           if (authBtn) {
             authBtn.textContent = signedIn ? "Player: Signed In" : "Player: Guest";
@@ -362,19 +374,25 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
 
         function updatePlaytestControls(state) {
           const levels = state.levels;
-          const choices = Array.isArray(levels?.levels) ? levels.levels
+          const currentLevelId = levels?.activeLevelId || levels?.currentLevelId;
+          const entries = Array.isArray(levels?.levels) ? levels.levels : [];
+          const choices = entries
             .filter((level) => typeof level?.id === "string" && level.id.trim())
             .map((level) => ({
               value: level.id,
               label: [level.chapter, level.name || level.id].filter(Boolean).join(" · ") +
                 (level.status === "locked" ? " (locked)" : ""),
-            })) : [];
+            }));
           const currencies = Object.entries(state.economy?.currencies || {})
             .filter(([currency, balance]) => currency.trim() && Number.isSafeInteger(balance) && balance >= 0)
             .map(([currency, balance]) => ({ value: currency, label: currency + " (" + balance + ")" }));
-          fillPicker(levelPicker, choices, levels?.activeLevelId || levels?.currentLevelId);
+          fillPicker(levelPicker, choices, currentLevelId);
           fillPicker(currencyPicker, currencies);
+          const currentLevel = currentLevelId && entries.find((level) => level?.id === currentLevelId);
+          levelLabel.textContent = currentLevel?.name || currentLevelId || "Levels";
           levelControls.hidden = choices.length === 0;
+          levelBtn.hidden = levelControls.hidden;
+          if (levelBtn.hidden && openPanel?.trigger === levelBtn) closePanel(false);
           economyControls.hidden = currencies.length === 0;
           levelPicker.disabled = levels?.canJump !== true;
           jumpBtn.disabled = levelPicker.disabled;
@@ -822,9 +840,44 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
 
         desktopBtn.addEventListener("click", () => setMobileViewport(false));
         mobileBtn.addEventListener("click", () => setMobileViewport(true));
-        inspectorBtn.addEventListener("click", () => {
-          inspector.hidden = !inspector.hidden;
-          inspectorBtn.setAttribute("aria-expanded", String(!inspector.hidden));
+        function closePanel(restoreFocus) {
+          if (!openPanel) return;
+          const { trigger, panel } = openPanel;
+          openPanel = undefined;
+          panel.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+          if (restoreFocus) trigger.focus();
+        }
+
+        for (const entry of panels) {
+          entry.trigger.addEventListener("click", () => {
+            if (openPanel === entry) {
+              closePanel(true);
+              return;
+            }
+            closePanel(false);
+            openPanel = entry;
+            entry.panel.hidden = false;
+            entry.trigger.setAttribute("aria-expanded", "true");
+            entry.close.focus();
+          });
+          entry.close.addEventListener("click", () => closePanel(true));
+        }
+        document.addEventListener("keydown", (event) => {
+          if (event.key !== "Escape" || !openPanel) return;
+          event.preventDefault();
+          closePanel(true);
+        });
+        document.addEventListener("pointerdown", (event) => {
+          if (!openPanel || openPanel.panel.contains(event.target)) return;
+          if (!panels.some(({ trigger }) => trigger.contains(event.target))) closePanel(false);
+        });
+        window.addEventListener("blur", () => {
+          if (!openPanel) return;
+          const panel = openPanel;
+          setTimeout(() => {
+            if (openPanel === panel && document.activeElement === frame) closePanel(false);
+          }, 0);
         });
         notes.addEventListener("input", () => {
           copyNotesBtn.disabled = !notes.value.trim();
@@ -929,10 +982,20 @@ export async function createLocalShellServer(params: {
   });
 
   const hub = new LocalMultiplayerHub();
+  const assets = new Map(await Promise.all(Object.entries(playtestAssetTypes).map(async ([name, type]) => {
+    const body = await readFile(new URL(`../../assets/playtest/${name}`, import.meta.url));
+    return [playtestAssetPath + name, { type, body }] as const;
+  })));
 
   let shellOrigin = `http://${host}:${params.port}`;
   const server = http.createServer((req, res) => {
     void (async () => {
+      const asset = req.url && assets.get(req.url);
+      if (asset) {
+        res.writeHead(200, { "Content-Type": asset.type });
+        res.end(asset.body);
+        return;
+      }
       if (await hub.handleHttpRequest(req, res, shellOrigin)) {
         return;
       }

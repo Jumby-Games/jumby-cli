@@ -49,6 +49,7 @@ interface MockElement {
   listeners: Record<string, Array<() => void>>;
   setAttribute: (k: string, v: string) => void;
   addEventListener: (ev: string, fn: () => void) => void;
+  focus: () => void;
   click: () => void;
   prepend: (...children: unknown[]) => void;
   append: (...children: unknown[]) => void;
@@ -63,7 +64,7 @@ function makeMockElement(id?: string): MockElement {
     textContent: "",
     innerHTML: "",
     disabled: false,
-    hidden: id === "inspector" || id === "second-tab-btn",
+    hidden: ["inspector", "second-tab-btn", "notes-panel", "level-panel", "level-btn"].includes(id ?? ""),
     checked: id === "ad-reward-toggle",
     value: "",
     className: "",
@@ -82,6 +83,7 @@ function makeMockElement(id?: string): MockElement {
       el.listeners[ev] = el.listeners[ev] ?? [];
       el.listeners[ev]!.push(fn);
     },
+    focus: vi.fn(),
     click: () => {
       el.onclick?.();
       for (const fn of el.listeners.click ?? []) fn();
@@ -311,6 +313,16 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
       expect(html).toContain('<aside id="inspector" aria-labelledby="inspector-heading" hidden>');
       expect(html).toContain("shell.initialize.result");
       expect(html).toContain("leaderboards.submitScore");
+      for (const [asset, contentType] of [
+        ["jumby-logo.svg", "image/svg+xml"],
+        ["grandstander-latin.woff2", "font/woff2"],
+        ["figtree-latin.woff2", "font/woff2"],
+      ]) {
+        const response = await fetch(`${shell.url}/_jumby/playtest/${asset}`);
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-type")).toBe(contentType);
+        expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0);
+      }
     } finally {
       await shell.close();
     }
@@ -363,9 +375,14 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
         if (ev === "message") messageListener = fn;
       },
     };
+    type ShellKeyEvent = { key: string; preventDefault: () => void };
+    let keydownListener: ((ev: ShellKeyEvent) => void) | undefined;
     const mockDocument = {
       getElementById: (id: string) => getEl(id),
       createElement: () => makeMockElement(),
+      addEventListener: (ev: string, fn: (event: ShellKeyEvent) => void) => {
+        if (ev === "keydown") keydownListener = fn;
+      },
     };
 
     const writeText = vi.fn();
@@ -464,21 +481,35 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     getEl("desktop-btn").click();
     expect(getEl("stage").classList.contains("mobile")).toBe(false);
 
+    getEl("notes-btn").click();
+    expect(getEl("inspector").hidden).toBe(true);
+    expect(getEl("inspector-btn").attrs["aria-expanded"]).toBe("false");
+    expect(getEl("notes-panel").hidden).toBe(false);
+    expect(getEl("notes-close-btn").focus).toHaveBeenCalled();
     const notes = getEl("playtest-notes");
     notes.value = "The second level starts too fast.";
     for (const input of notes.listeners.input ?? []) input();
     expect(getEl("copy-notes-btn").disabled).toBe(false);
     getEl("copy-notes-btn").click();
     expect(writeText).toHaveBeenCalledWith("Playtest notes — Proto Test\n\nThe second level starts too fast.");
+    const preventDefault = vi.fn();
+    keydownListener!({ key: "Escape", preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(getEl("notes-panel").hidden).toBe(true);
+    expect(getEl("notes-btn").attrs["aria-expanded"]).toBe("false");
+    expect(getEl("notes-btn").focus).toHaveBeenCalled();
 
     // 4. Shell pause & audioMute controls
     getEl("pause-btn").click();
+    expect(getEl("pause-btn").attrs["aria-pressed"]).toBe("true");
+    expect(getEl("pause-btn").attrs["aria-label"]).toBe("Resume");
     expect(received.at(-1)).toMatchObject({
       type: "shell.lifecycle",
       sessionId,
       event: { type: "game.pause" },
     });
     getEl("mute-btn").click();
+    expect(getEl("mute-btn").attrs["aria-label"]).toBe("Unmute");
     expect(received.at(-1)).toMatchObject({
       type: "shell.lifecycle",
       sessionId,
@@ -675,6 +706,10 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     expect(getEl("economy-controls").hidden).toBe(true);
     await postFromGame(state);
     expect(getEl("jump-btn").disabled).toBe(false);
+    expect(getEl("level-btn").hidden).toBe(false);
+    expect(getEl("level-label").textContent).toBe("First");
+    getEl("level-btn").click();
+    expect(getEl("level-panel").hidden).toBe(false);
     expect(getEl("level-picker").children).toMatchObject([
       { textContent: "First" }, { textContent: "Forest · Second (locked)" },
     ]);
@@ -682,6 +717,10 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     getEl("level-picker").value = "two";
     getEl("jump-btn").click();
     getEl("unlock-all-btn").click();
+    getEl("level-close-btn").click();
+    expect(getEl("level-panel").hidden).toBe(true);
+    expect(getEl("level-btn").focus).toHaveBeenCalled();
+    getEl("inspector-btn").click();
     const beforeGrant = received.length;
     getEl("currency-amount").value = "1.5";
     getEl("grant-currency-btn").click();
