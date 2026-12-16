@@ -38,8 +38,10 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
     channel: BRIDGE_CHANNEL,
     protocolVersion: PROTOCOL_VERSION,
     sdkMajorVersion: SDK_MAJOR_VERSION,
+    gameName: params.gameName,
     gameSlug: params.gameSlug,
     gameId: params.gameId ?? params.gameSlug,
+    gameOrigin: new URL(params.gameUrl).origin,
     leaderboards: params.leaderboards ?? [],
   }).replace(/</g, "\\u003c");
 
@@ -48,50 +50,84 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>${safeName} — Jumby Local Runtime</title>
+    <title>${safeName} — Jumby Playtest</title>
     <style>
+      :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101116; color: #f0eff5; }
       * { box-sizing: border-box; }
-      body { margin: 0; font-family: system-ui, sans-serif; background: #0f1115; color: #e6e8ec; display: flex; flex-direction: column; height: 100vh; }
-      header { padding: 0.55rem 1rem; background: #171a21; border-bottom: 1px solid #262b36; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; font-size: 0.82rem; flex-wrap: wrap; }
-      .controls { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
-      button { background: #262b36; color: #e6e8ec; border: 1px solid #394152; border-radius: 5px; padding: 0.3rem 0.6rem; font-size: 0.78rem; cursor: pointer; }
-      button:hover:not(:disabled) { background: #313847; }
+      [hidden] { display: none !important; }
+      body { margin: 0; display: grid; grid-template-rows: auto minmax(16rem, 1fr) auto; gap: 0.75rem; min-height: 100dvh; height: 100dvh; padding: 0.75rem; }
+      header { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; flex-wrap: wrap; border: 1px solid #2b2c38; border-radius: 1.5rem; background: #191a22; padding: 0.35rem 0.65rem 0.35rem 0.9rem; }
+      .brand { display: flex; align-items: baseline; gap: 0.65rem; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
+      .brand strong { font-size: 0.9rem; color: #d5ccff; }
+      .brand span, .hint { font-size: 0.8rem; color: #b1afc0; }
+      .controls { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
+      button, select, input[type=number] { background: #23242e; color: inherit; border: 1px solid #393a49; border-radius: 999px; padding: 0.32rem 0.65rem; font: inherit; font-size: 0.78rem; }
+      button { cursor: pointer; }
+      button:hover:not(:disabled), button[aria-pressed=true] { background: #3d345a; border-color: #7664a2; }
       button:disabled { opacity: 0.45; cursor: not-allowed; }
-      .badge { padding: 0.2rem 0.5rem; border-radius: 999px; background: #1e293b; color: #7dd3fc; font-weight: 600; font-size: 0.74rem; }
-      .workspace { flex: 1; display: flex; min-height: 0; }
-      .stage { flex: 1; position: relative; min-width: 0; display: flex; }
-      iframe { flex: 1; border: 0; background: #000; width: 100%; height: 100%; }
+      select { max-width: 11rem; }
+      input[type=number] { width: 5rem; }
+      .viewport { display: flex; border: 1px solid #393a49; border-radius: 999px; padding: 2px; }
+      .viewport button:not([aria-pressed=true]):not(:hover) { background: transparent; border-color: transparent; }
+      #inspector-btn { display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; }
+      .health-dot { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: #fb7185; }
+      #inspector-btn.healthy .health-dot { background: #5ee9a7; }
+      .workspace { position: relative; display: grid; place-items: center; min-width: 0; }
+      .stage { position: relative; width: 100%; height: 100%; overflow: hidden; border: 1px solid #2b2c38; border-radius: 1rem; background: #000; }
+      .stage.mobile { max-width: 390px; max-height: 844px; border-radius: 1.6rem; }
+      iframe { display: block; border: 0; width: 100%; height: 100%; }
       .overlay { position: absolute; inset: 0; background: rgba(10, 12, 18, 0.84); display: none; flex-direction: column; align-items: center; justify-content: center; gap: 0.75rem; text-align: center; padding: 1.5rem; z-index: 10; }
       .overlay.visible { display: flex; }
-      aside { width: 340px; border-left: 1px solid #262b36; background: #13161c; display: flex; flex-direction: column; }
-      aside h2 { margin: 0; padding: 0.55rem 0.75rem; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: #9aa3b2; border-bottom: 1px solid #262b36; }
-      .dev-toggles { padding: 0.55rem 0.75rem; border-bottom: 1px solid #262b36; display: flex; flex-direction: column; gap: 0.4rem; font-size: 0.76rem; color: #cbd5e1; }
+      aside { position: absolute; z-index: 20; inset: 0 0 0 auto; width: min(100%, 340px); border: 1px solid #393a49; border-radius: 1rem; background: #191a22; box-shadow: -0.5rem 0 2rem #0007; display: flex; flex-direction: column; overflow: auto; }
+      aside h2, aside h3 { margin: 0; padding: 0.65rem 0.8rem; font-size: 0.8rem; border-bottom: 1px solid #2b2c38; }
+      .dev-toggles { padding: 0.65rem 0.8rem; border-bottom: 1px solid #2b2c38; display: flex; flex-direction: column; gap: 0.4rem; font-size: 0.78rem; color: #d5d3e2; }
       .dev-toggles label { display: flex; align-items: center; gap: 0.4rem; cursor: pointer; }
-      #log { flex: 1; overflow: auto; padding: 0.5rem 0.75rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.73rem; line-height: 1.45; }
+      .dev-toggles a { color: #d5ccff; }
+      #log { flex: 1; overflow: auto; min-height: 5rem; padding: 0.5rem 0.75rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.73rem; line-height: 1.45; }
       .entry { margin-bottom: 0.4rem; padding-bottom: 0.4rem; border-bottom: 1px solid #1e222b; word-break: break-word; }
-      .tag { color: #7dd3fc; font-weight: 600; }
+      .tag { color: #c4b5fd; font-weight: 600; }
       .tag.warn { color: #fbbf24; }
+      .notes { display: grid; gap: 0.35rem; border: 1px solid #2b2c38; border-radius: 1rem; background: #191a22; padding: 0.5rem 0.75rem; }
+      .notes label { font-size: 0.85rem; font-weight: 600; }
+      #copy-notes-btn { margin-inline-start: auto; }
+      textarea { width: 100%; resize: vertical; min-height: 2.5rem; max-height: 24dvh; border: 1px solid #393a49; border-radius: 0.5rem; background: #13141b; color: inherit; font: inherit; font-size: 0.85rem; padding: 0.35rem 0.5rem; }
+      #playtest-feedback { position: absolute; z-index: 15; inset: auto 0.75rem 0.75rem auto; max-width: calc(100% - 1.5rem); font-size: 0.8rem; padding: 0.45rem 0.7rem; border: 1px solid #393a49; border-radius: 0.6rem; background: #191a22; }
+      #playtest-feedback:empty { padding: 0; border: 0; }
     </style>
   </head>
   <body>
     <header>
-      <div class="controls">
-        <strong>Jumby Local Shell</strong>
-        <span>&middot; ${safeName}</span>
-        <span id="phase-badge" class="badge">loading</span>
+      <div class="brand">
+        <strong>Jumby Playtest</strong>
+        <span>${safeName}</span>
       </div>
-      <div class="controls">
-        <button id="pause-btn" type="button" disabled>Pause</button>
+      <div class="controls" role="group" aria-label="Playtest controls">
+        <div class="viewport" role="group" aria-label="Viewport">
+          <button id="desktop-btn" type="button" aria-pressed="true">Desktop</button>
+          <button id="mobile-btn" type="button" aria-pressed="false">Mobile</button>
+        </div>
         <button id="mute-btn" type="button" aria-pressed="false">Mute</button>
-        <button id="auth-btn" type="button">Player: Signed In</button>
-        <button id="second-tab-btn" type="button" title="Open a second local shell tab to test multiplayer">Open 2nd Tab</button>
-        <a href="${safeUrl}" target="_blank" rel="noreferrer" style="color:#7dd3fc;font-size:0.78rem">Open Game</a>
+        <button id="pause-btn" type="button" disabled>Pause</button>
+        <button id="reset-save-btn" type="button" disabled>Reset Save</button>
+        <div id="level-controls" class="controls" hidden>
+          <select id="level-picker" aria-label="Level Picker"></select>
+          <button id="jump-btn" type="button">Play Level</button>
+          <button id="unlock-all-btn" type="button">Unlock All</button>
+        </div>
+        <div id="economy-controls" class="controls" hidden>
+          <select id="currency-picker" aria-label="Currency"></select>
+          <input id="currency-amount" type="number" min="1" step="1" value="100" aria-label="Currency amount" />
+          <button id="grant-currency-btn" type="button">Grant Currency</button>
+        </div>
+        <button id="second-tab-btn" type="button" title="Open a second local shell tab to test multiplayer" hidden>Open 2nd Tab</button>
+        <button id="inspector-btn" type="button" aria-label="Inspector" aria-expanded="false" aria-controls="inspector" title="Inspector: loading"><span class="health-dot" aria-hidden="true"></span></button>
       </div>
     </header>
     <div class="workspace">
-      <div class="stage">
+      <div id="stage" class="stage">
         <iframe
           id="game-frame"
+          title="${safeName.replace(/"/g, "&quot;")} game"
           src="${safeUrl}"
           sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"
           allow="autoplay; fullscreen; gamepad"
@@ -101,20 +137,30 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
           <div id="overlay-actions" class="controls"></div>
         </div>
       </div>
-      <aside>
-        <h2>Ad &amp; Runtime Controls</h2>
+      <div id="playtest-feedback" role="status"></div>
+      <aside id="inspector" aria-labelledby="inspector-heading" hidden>
+        <h2 id="inspector-heading">Inspector · <span id="phase-badge">loading</span></h2>
         <div class="dev-toggles">
           <label><input id="ad-reward-toggle" type="checkbox" checked /> Rewarded ad completes</label>
           <label><input id="ad-cooldown-toggle" type="checkbox" /> Enforce 60s ad cooldown</label>
           <div class="controls">
             <button id="ad-reset-btn" type="button">Reset Ad Cooldown</button>
-            <button id="clear-log-btn" type="button">Clear Log</button>
+            <button id="auth-btn" type="button">Player: Signed In</button>
+            <a href="${safeUrl}" target="_blank" rel="noreferrer">Open Game</a>
           </div>
         </div>
-        <h2>SDK v1 Bridge Events</h2>
+        <h3 class="controls">SDK Event Log <button id="clear-log-btn" type="button">Clear Log</button></h3>
         <div id="log"></div>
       </aside>
     </div>
+    <section class="notes" aria-label="Playtest notes">
+      <div class="controls">
+        <label for="playtest-notes">Playtest notes</label>
+        <span id="notes-status" class="hint" role="status">Capture feedback to share with your AI agent.</span>
+        <button id="copy-notes-btn" type="button" disabled>Copy Notes</button>
+      </div>
+      <textarea id="playtest-notes" rows="2" placeholder="What happened? What did you expect?"></textarea>
+    </section>
     <script id="jumby-local-shell-script">
       (function () {
         const CONFIG = ${shellConfigJson};
@@ -132,6 +178,7 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
           "multiplayer.joinRoom",
           "multiplayer.quickMatch",
           "multiplayer.listRooms",
+          "playtest",
         ];
         const ACCOUNT_CAPABILITIES = [
           "save.get",
@@ -153,12 +200,30 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
         const AD_COOLDOWN_MS = 60000;
 
         const frame = document.getElementById("game-frame");
+        const stage = document.getElementById("stage");
         const logEl = document.getElementById("log");
         const phaseBadge = document.getElementById("phase-badge");
+        const inspector = document.getElementById("inspector");
+        const inspectorBtn = document.getElementById("inspector-btn");
+        const desktopBtn = document.getElementById("desktop-btn");
+        const mobileBtn = document.getElementById("mobile-btn");
+        const notes = document.getElementById("playtest-notes");
+        const copyNotesBtn = document.getElementById("copy-notes-btn");
+        const notesStatus = document.getElementById("notes-status");
         const pauseBtn = document.getElementById("pause-btn");
         const muteBtn = document.getElementById("mute-btn");
         const authBtn = document.getElementById("auth-btn");
         const secondTabBtn = document.getElementById("second-tab-btn");
+        const resetSaveBtn = document.getElementById("reset-save-btn");
+        const levelControls = document.getElementById("level-controls");
+        const levelPicker = document.getElementById("level-picker");
+        const jumpBtn = document.getElementById("jump-btn");
+        const unlockAllBtn = document.getElementById("unlock-all-btn");
+        const economyControls = document.getElementById("economy-controls");
+        const currencyPicker = document.getElementById("currency-picker");
+        const currencyAmount = document.getElementById("currency-amount");
+        const grantCurrencyBtn = document.getElementById("grant-currency-btn");
+        const playtestFeedback = document.getElementById("playtest-feedback");
         const overlay = document.getElementById("shell-overlay");
         const overlayTitle = document.getElementById("overlay-title");
         const overlayActions = document.getElementById("overlay-actions");
@@ -172,8 +237,12 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
         );
         const saveStore = new Map();
         const leaderboardStore = new Map();
+        const playtestCommands = new Map();
 
         let sessionId = null;
+        let playtestCommandNumber = 0;
+        let supportsPlaytest = false;
+        let feedbackTimer;
         let phase = "loading";
         let loadState = "idle";
         let lastLifecycle = null;
@@ -234,6 +303,13 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
 
         function updateUi() {
           if (phaseBadge) phaseBadge.textContent = phase;
+          if (sessionId && phase !== "error" && phase !== "loading") {
+            inspectorBtn.classList.add("healthy");
+          } else {
+            inspectorBtn.classList.remove("healthy");
+          }
+          inspectorBtn.title = "Inspector: " + phase;
+          resetSaveBtn.disabled = !sessionId;
           if (pauseBtn) {
             pauseBtn.disabled = phase !== "running" && phase !== "paused";
             pauseBtn.textContent = shellPaused ? "Resume" : "Pause";
@@ -247,7 +323,7 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
           }
           if (overlay && !activeAd) {
             if (shellPaused) {
-              overlayTitle.textContent = "Paused by Shell";
+              overlayTitle.textContent = "Paused";
               overlayActions.innerHTML = "";
               overlay.classList.add("visible");
             } else {
@@ -258,8 +334,56 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
 
         function send(message) {
           if (frame && frame.contentWindow) {
-            frame.contentWindow.postMessage(message, "*");
+            frame.contentWindow.postMessage(message, CONFIG.gameOrigin);
           }
+        }
+
+        function sendPlaytest(command) {
+          if (!sessionId) return;
+          const commandId = "playtest-" + ++playtestCommandNumber;
+          playtestCommands.set(commandId, command.type);
+          appendLog("shell.playtest", { commandId, command });
+          send({ ...ENVELOPE, type: "shell.playtest", sessionId, commandId, command });
+        }
+
+        function fillPicker(select, choices, fallback) {
+          const previous = select.value;
+          select.replaceChildren();
+          for (const choice of choices) {
+            const option = document.createElement("option");
+            option.value = choice.value;
+            option.textContent = choice.label;
+            select.append(option);
+          }
+          const values = choices.map((choice) => choice.value);
+          select.value = values.includes(previous) ? previous :
+            values.includes(fallback) ? fallback : values[0] || "";
+        }
+
+        function updatePlaytestControls(state) {
+          const levels = state.levels;
+          const choices = Array.isArray(levels?.levels) ? levels.levels
+            .filter((level) => typeof level?.id === "string" && level.id.trim())
+            .map((level) => ({
+              value: level.id,
+              label: [level.chapter, level.name || level.id].filter(Boolean).join(" · ") +
+                (level.status === "locked" ? " (locked)" : ""),
+            })) : [];
+          const currencies = Object.entries(state.economy?.currencies || {})
+            .filter(([currency, balance]) => currency.trim() && Number.isSafeInteger(balance) && balance >= 0)
+            .map(([currency, balance]) => ({ value: currency, label: currency + " (" + balance + ")" }));
+          fillPicker(levelPicker, choices, levels?.activeLevelId || levels?.currentLevelId);
+          fillPicker(currencyPicker, currencies);
+          levelControls.hidden = choices.length === 0;
+          economyControls.hidden = currencies.length === 0;
+          levelPicker.disabled = levels?.canJump !== true;
+          jumpBtn.disabled = levelPicker.disabled;
+        }
+
+        function showPlaytestFeedback(text) {
+          clearTimeout(feedbackTimer);
+          playtestFeedback.textContent = text;
+          if (text) feedbackTimer = setTimeout(() => { playtestFeedback.textContent = ""; }, 4000);
         }
 
         function sendControl(event) {
@@ -466,7 +590,7 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
             case "multiplayer.joinRoom":
             case "multiplayer.quickMatch":
             case "multiplayer.listRooms": {
-              const op = data.method.slice("multiplayer.".length);
+              const op = method.slice("multiplayer.".length);
               const isGet = op === "listRooms";
               const profile = currentProfile() || defaultProfile;
               const response = await fetch("/__jumby/multiplayer/" + op, {
@@ -475,7 +599,7 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
                 body: isGet
                   ? undefined
                   : JSON.stringify({
-                      params: data.params || {},
+                      params: params || {},
                       player: {
                         id: profile.playerId,
                         displayName: profile.displayName,
@@ -508,13 +632,15 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
           ) {
             return;
           }
-          if (frame && frame.contentWindow && event.source && event.source !== frame.contentWindow) {
+          if (event.source !== frame?.contentWindow || event.origin !== CONFIG.gameOrigin) {
             return;
           }
 
           if (data.type === "sdk.initialize") {
             appendLog("sdk.initialize", { gameId: data.gameId, sdkVersion: data.sdkVersion });
             if (!isValidSdkVersion(data.sdkVersion)) {
+              phase = "error";
+              updateUi();
               send({
                 ...ENVELOPE,
                 type: "shell.initialize.result",
@@ -542,6 +668,10 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
             loadState = "idle";
             lastLifecycle = null;
             shellPaused = false;
+            supportsPlaytest = false;
+            playtestCommands.clear();
+            updatePlaytestControls({});
+            secondTabBtn.hidden = true;
             const profile = currentProfile();
             send({
               ...ENVELOPE,
@@ -555,12 +685,35 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
               },
               capabilities: currentCapabilities(),
             });
+            sendPlaytest({ type: "playtest.getState" });
             if (muted) sendControl({ type: "game.audioMute", muted: true });
             updateUi();
             return;
           }
 
-          if (data.sessionId !== sessionId) return;
+          if (!sessionId || data.sessionId !== sessionId) return;
+
+          if (data.type === "sdk.playtest.state" || data.type === "sdk.playtest.result") {
+            if (data.type === "sdk.playtest.result") {
+              const command = playtestCommands.get(data.commandId);
+              if (!command || command !== data.command) return;
+              playtestCommands.delete(data.commandId);
+              if (data.ok !== true) {
+                appendLog(data.type, data, true);
+                if (data.command !== "playtest.getState") {
+                  showPlaytestFeedback(data.error?.message || "Playtest action failed.");
+                }
+                return;
+              }
+              if (data.command !== "playtest.getState") {
+                showPlaytestFeedback(data.command === "playtest.resetProgress" ? "Save reset." : "Playtest action applied.");
+              }
+            }
+            appendLog(data.type, data);
+            supportsPlaytest = true;
+            if (data.state && typeof data.state === "object") updatePlaytestControls(data.state);
+            return;
+          }
 
           if (data.type === "sdk.lifecycle") {
             const ev = data.event;
@@ -637,6 +790,9 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
               });
               return;
             }
+            if (["multiplayer.createRoom", "multiplayer.joinRoom", "multiplayer.quickMatch", "multiplayer.listRooms"].includes(data.method)) {
+              secondTabBtn.hidden = false;
+            }
             try {
               const result = await dispatchRequest(data);
               send({ ...reply, ok: true, result });
@@ -655,6 +811,63 @@ export function renderLocalShellHtml(params: RenderLocalShellOptions): string {
 
         window.addEventListener("message", (event) => {
           void handleMessage(event);
+        });
+
+        function setMobileViewport(mobile) {
+          if (mobile) stage.classList.add("mobile");
+          else stage.classList.remove("mobile");
+          desktopBtn.setAttribute("aria-pressed", String(!mobile));
+          mobileBtn.setAttribute("aria-pressed", String(mobile));
+        }
+
+        desktopBtn.addEventListener("click", () => setMobileViewport(false));
+        mobileBtn.addEventListener("click", () => setMobileViewport(true));
+        inspectorBtn.addEventListener("click", () => {
+          inspector.hidden = !inspector.hidden;
+          inspectorBtn.setAttribute("aria-expanded", String(!inspector.hidden));
+        });
+        notes.addEventListener("input", () => {
+          copyNotesBtn.disabled = !notes.value.trim();
+          notesStatus.textContent = "Capture feedback to share with your AI agent.";
+        });
+        copyNotesBtn.addEventListener("click", async () => {
+          const value = notes.value.trim();
+          if (!value) return;
+          try {
+            await navigator.clipboard.writeText("Playtest notes — " + CONFIG.gameName + "\\n\\n" + value);
+            notesStatus.textContent = "Notes copied.";
+          } catch {
+            notes.select();
+            notesStatus.textContent = "Clipboard unavailable. Copy the selected notes manually.";
+          }
+        });
+
+        resetSaveBtn.addEventListener("click", () => {
+          if (supportsPlaytest) {
+            sendPlaytest({ type: "playtest.resetProgress" });
+          } else if (sessionId) {
+            saveStore.clear();
+            sessionId = null;
+            phase = "loading";
+            shellPaused = false;
+            updateUi();
+            frame.src = frame.src;
+            showPlaytestFeedback("Save reset.");
+          }
+        });
+        jumpBtn.addEventListener("click", () => {
+          if (!jumpBtn.disabled && levelPicker.value) {
+            sendPlaytest({ type: "playtest.jumpToLevel", levelId: levelPicker.value });
+          }
+        });
+        unlockAllBtn.addEventListener("click", () => sendPlaytest({ type: "playtest.unlockAll" }));
+        grantCurrencyBtn.addEventListener("click", () => {
+          const amount = Number(currencyAmount.value);
+          if (!currencyPicker.value || !Number.isSafeInteger(amount) || amount <= 0) {
+            showPlaytestFeedback("Enter a positive whole amount.");
+            return;
+          }
+          sendPlaytest({ type: "playtest.grantCurrency", currency: currencyPicker.value, amount });
         });
 
         pauseBtn && pauseBtn.addEventListener("click", () => {
@@ -817,7 +1030,7 @@ export async function runDev(options: DevOptions = {}): Promise<void> {
           port: shellPort,
           host,
         });
-        logSuccess(`Jumby Local Player Shell: ${pc.underline(shellServer.url)}`);
+        logSuccess(`Jumby Playtest: ${pc.underline(shellServer.url)}`);
       }
     } catch (err) {
       await gameServer.close();
@@ -862,7 +1075,7 @@ export async function runDev(options: DevOptions = {}): Promise<void> {
       port: shellPort,
       host,
     });
-    logSuccess(`Jumby Local Player Shell: ${pc.underline(shellServer.url)}`);
+    logSuccess(`Jumby Playtest: ${pc.underline(shellServer.url)}`);
   }
 
   logInfo(`Starting game dev server on ${pc.underline(gameUrl)}...`);

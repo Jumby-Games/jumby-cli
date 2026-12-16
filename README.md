@@ -80,9 +80,9 @@ Supported `--template` values: `html`, `minimal`, `react`, `phaser`, `pixi`, `th
 jumby dev [--port 5173] [--shell-port 4173] [--no-shell]
 ```
 
-Starts your game dev server alongside a local Jumby Player Shell emulator (`http://127.0.0.1:4173`) implementing the full v1 `@jumby/protocol` bridge: `sdk.initialize`, strict lifecycle transitions (including `loadingStart`/`loadingProgress`/`loadingFinished`), shell pause/resume/audio-mute controls, `save.*`, `analytics.track`, simulated `ads.showCommercial`/`showRewarded` overlays with reward & cooldown toggles, `player.*`, `share.*`, local mock `leaderboards.*`, and a built-in local WebSocket multiplayer room hub (`multiplayer.createRoom`, `joinRoom`, `quickMatch`, `listRooms`).
+Starts your game dev server alongside **Jumby Playtest** (`http://127.0.0.1:4173`). Switch between Desktop and Mobile viewports, mute or pause the game, and use **Reset Save** to start fresh. Write feedback in **Playtest notes** and use **Copy Notes** to share it with your AI agent. The health dot opens the Inspector, where you can simulate ads and view the SDK event log.
 
-To test multiplayer locally: run `jumby dev`, open `http://127.0.0.1:4173`, and click **Open 2nd Tab** in the shell toolbar (each tab receives its own local player ID). Create a room in tab 1 and join by code or quick-match in tab 2.
+Level and currency controls appear when a compatible Jumby SDK reports them. Jumping to a level also requires a jump handler registered by the game. **Open 2nd Tab** appears after the game uses a multiplayer SDK operation; each tab receives its own local player ID. Create a room in the first tab, then join by code or quick-match in the second.
 
 ### Validation
 
