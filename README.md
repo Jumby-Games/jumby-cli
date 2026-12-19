@@ -1,181 +1,326 @@
-# @jumby/cli
+# Jumby CLI
 
-Official CLI for creating, developing, validating, building, and publishing browser games on [Jumby](https://jumby.games). See the [Jumby docs](https://docs.jumby.games) for platform and SDK guides.
+Create, playtest, validate, build, and publish browser games on [Jumby](https://jumby.games). The [Jumby docs](https://docs.jumby.games) cover the platform and Game SDK.
 
-## Installation
+## Install
 
-Requires Node.js 20 or later.
+Requires Node.js 20 or later and npm.
 
-### Local Installation (Pre-npm Testing)
-
-While `@jumby/cli` and `@jumby/game-sdk` are not published to npm yet, clone and link them locally:
+If `@jumby/cli` isn't available in your npm registry yet, install from source:
 
 ```bash
-# 1. Build and link @jumby/cli globally
 git clone https://github.com/Jumby-Games/jumby-cli.git
 cd jumby-cli
-npm install
+npm ci
 npm run build
 npm link
-
-# 2. Build @jumby/game-sdk locally (so `jumby init` can install it without npm)
-git clone https://github.com/Jumby-Games/jumby-sdk.git
-cd jumby-sdk
-npm install
-npm run build
-
-# 3. Point `jumby init` at the local SDK package (via env var or --sdk-path)
-export JUMBY_SDK_PATH="$(pwd)/packages/game-sdk"
-jumby init my-game --yes --template minimal
-# Or pass --sdk-path directly:
-jumby init my-game --yes --template minimal --sdk-path /path/to/jumby-sdk/packages/game-sdk
+jumby --version
 ```
 
-Once published to npm:
+Once the package is available on npm, install it globally or run it without a global install:
 
 ```bash
 npm install -g @jumby/cli
+npx --package @jumby/cli jumby --help
 ```
 
-## Commands
+The default HTML starter doesn't need an SDK package install. For other starters, if `@jumby/game-sdk` isn't available on npm, build it from a local [SDK checkout](https://github.com/Jumby-Games/jumby-sdk) with `pnpm install --frozen-lockfile` and `pnpm build`. Pass `--sdk-path /path/to/jumby-sdk` or set `JUMBY_SDK_PATH` when running `init`.
 
-### Authentication
+## Quickstart
 
 ```bash
-jumby login [--token <token>] [--api-url <url>]
-jumby logout
-jumby whoami [--offline] [--json]
+jumby init space-runner --yes
+cd space-runner
+jumby dev
 ```
 
-The CLI defaults to `https://api.jumby.games` for the API and `https://jumby.games` for web links. You can also authenticate non-interactively in CI or AI coding agents via `JUMBY_TOKEN` (or `JUMBY_API_KEY`) and override the API endpoint with `JUMBY_API_URL`.
+Open Jumby Playtest at `http://127.0.0.1:4173`. Edit `game/index.html` and `game/main.js`, then refresh to see your changes. This is plain HTML and JavaScript: there are no project dependencies to install and no compilation step. The browser loads the [hosted v1 SDK](https://runtime.jumby.app/sdk/v1/jumby-sdk.global.js) as `window.JumbySDK`.
 
-### Skills
+When ready, stop Playtest with Ctrl+C and check the upload locally:
 
 ```bash
-jumby skills list [--json]
-jumby skills read <slug> [file...] [--json]
-jumby skills read jumby-game-validation player-funnel.md
+jumby validate
+jumby publish --dry-run
 ```
 
-List available skills, when to use them, and their referenced files. Read a skill's full Markdown and optionally append one or more referenced files by passing their paths after the slug. Use `--json` for structured output.
+To release the game publicly, run `jumby login` then `jumby publish`. Use `jumby publish --draft` instead to upload without requesting public release.
 
-No login or game project is required. Both commands honor `--api-url <url>`, `JUMBY_API_URL`, or the API URL saved by `jumby login`, in that order, before falling back to the default.
+## Command reference
 
-### Project Initialization
+Run project commands from the directory containing `jumby.config.json`. Use `jumby --help` to list commands, `jumby <command> --help` for command-specific help, and `jumby -V` or `jumby --version` to print the CLI version.
+
+### `jumby init [directory]`
+
+Scaffold a game in the given directory (current directory if omitted). If the target already has a `package.json`, `init` writes `jumby.config.json` and installs `@jumby/game-sdk` if needed, without changing game source. It detects the engine and guesses the build output (`out` for a Next.js build script, `build` for `react-scripts build`, otherwise `dist`). Review the generated config and wire up the SDK in your game.
+
+| Option | Effect |
+| --- | --- |
+| `--name <name>` | Set the game display name. Defaults to the package name for an existing project, if present, or the directory name. |
+| `--slug <slug>` | Set the URL slug. The CLI normalizes it to lowercase kebab-case; if omitted, it uses the game name. |
+| `--template <name>` | Select a starter (default: `html`). In an existing project, choosing `react`, `phaser`, `pixi`, or `three` sets the engine without scaffolding. |
+| `--sdk-path <path>` | Use a local SDK checkout, package directory, or tarball. Overrides `JUMBY_SDK_PATH`. Not used when scaffolding `html`. |
+| `-y, --yes` | Accept defaults without prompting. Defaults are also accepted when stdin is not a terminal. |
+| `--skip-install` | Do not install dependencies. The `html` starter never installs dependencies. |
+| `--force` | Allow overwriting `jumby.config.json` or writing into a non-empty scaffold directory. Generated files can overwrite files of the same name. |
+| `--package-manager <pm>` | Use `npm`, `pnpm`, `yarn`, or `bun` to install dependencies. If omitted, check for pnpm, Yarn, then Bun lockfiles; otherwise use npm. |
+| `--json` | Print the initialization result as JSON, including any install warning. |
+
+| Template | Starter |
+| --- | --- |
+| `html` | Default. Plain HTML and JavaScript in `game/`, hosted v1 SDK, no build or install. |
+| `minimal` | Vite + TypeScript with the SDK; no canvas or rendering library. |
+| `react` | Minimal starter with React and React DOM dependencies. |
+| `phaser` | Minimal starter with Phaser installed as a dependency. |
+| `pixi` | Minimal starter with PixiJS installed as a dependency. |
+| `three` | Vite + TypeScript with a Three.js demo. |
+| `multiplayer` | Vite + TypeScript with a room creation, join-by-code, and quick-match demo. |
+
+All starters except `html` use Vite + TypeScript, build to `dist/` and read the game ID from `jumby.config.json`. The HTML starter uses a generated `game/jumby-game-id.js`; publish updates it with the assigned game ID. Keep private and project-only files outside `game/` because it is the upload directory.
 
 ```bash
-# Scaffold a plain HTML + JavaScript game with no install or build step
-jumby init my-game
-
-# Opt in to Vite + TypeScript
-jumby init my-game --yes --name "Space Runner" --template minimal
-
-# Three.js or Multiplayer starters
-jumby init my-3d-game --yes --template three
-jumby init my-mp-game --yes --template multiplayer
-
-# Pre-npm local SDK installation
-jumby init my-game --yes --template minimal --sdk-path /path/to/jumby-sdk/packages/game-sdk
-
-# In an existing project with package.json: only adds jumby.config.json
-# and installs @jumby/game-sdk without touching your game code
+jumby init space-runner --name "Space Runner" --yes
+jumby init room-demo --template multiplayer --sdk-path /path/to/jumby-sdk --yes
+# In an existing project:
 jumby init --yes
 ```
 
-The default `html` template serves and publishes the files in `game/` as-is. Edit `game/index.html` and `game/main.js`, and keep private or project-only files outside `game/`. The page loads the [hosted v1 SDK](https://runtime.jumby.app/sdk/v1/jumby-sdk.global.js) as `window.JumbySDK`. The CLI updates the generated `game/jumby-game-id.js` on publish; don't edit it by hand.
+### `jumby dev` and Playtest
 
-Supported `--template` values: `html`, `minimal`, `react`, `phaser`, `pixi`, `three`, `multiplayer`. All templates other than `html` use Vite + TypeScript and read the game ID from `jumby.config.json`. The `minimal` template has no rendering library or canvas.
+Starts the game server and, by default, serves Jumby Playtest at a separate local URL. For static projects (`build.command: null`), the CLI serves files directly from `build.output` and serves `entry` at `/`. Otherwise, it runs `npm run dev -- --port <port> --host <host>` regardless of the package manager used during initialization. Your project's `dev` script must accept those arguments.
 
-### Local Development
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-p, --port <port>` | `5173` | Game server port. |
+| `--shell-port <port>` | `4173` | Playtest port. |
+| `--host <host>` | `127.0.0.1` | Bind interface for both servers. |
+| `--no-shell` | Off | Start only the game server. |
 
-```bash
-jumby dev [--port 5173] [--shell-port 4173] [--no-shell]
-```
+Open the printed Playtest URL to exercise the SDK integration:
 
-Starts your game dev server alongside **Jumby Playtest** (`http://127.0.0.1:4173`). Switch between Desktop and Mobile viewports, mute or pause the game, and use **Reset Save** to start fresh. Write feedback in **Playtest notes** and use **Copy Notes** to share it with your AI agent. The health dot opens the Inspector, where you can simulate ads and view the SDK event log.
-
-Level and currency controls appear when a compatible Jumby SDK reports them. Jumping to a level also requires a jump handler registered by the game. **Open 2nd Tab** appears after the game uses a multiplayer SDK operation; each tab receives its own local player ID. Create a room in the first tab, then join by code or quick-match in the second.
-
-### Validation
-
-```bash
-jumby validate [--strict] [--skip-build-check] [--json]
-```
-
-Checks `jumby.config.json` (including optional `leaderboards`), SDK installation (for npm-based projects) and initialization/lifecycle/shell-hook wiring, build output & entry HTML, artifact asset-path rules, relative asset paths, file limits, forbidden files, symlinks, and configured assets.
-
-### Build
+- Switch between desktop and mobile viewports; test pause, mute, and **Reset Save**.
+- Open the **Inspector** from the health dot to inspect SDK events and simulate commercial or rewarded ads. **Playtest notes** can be copied for sharing.
+- Level and currency controls appear when a compatible SDK reports them. Jumping to a level also requires a jump handler in your game.
+- **Open 2nd Tab** appears after a multiplayer SDK request. The second tab gets a separate local player ID; create a room in the first tab and join by code or quick-match in the second. Saves, leaderboards, and multiplayer are simulated locally, not production data.
 
 ```bash
-jumby build [--validate] [--json]
+jumby dev --port 5180 --shell-port 4180
+jumby dev --no-shell
 ```
 
-Runs `build.command` from `jumby.config.json` and verifies `build.output` and `entry`. For a static project, set `build.command` to `null` to verify and serve the output directory without running a build command.
+### `jumby validate`
 
-### Publish
+Checks the project without running a build. Errors cause exit code 1; warnings only do so with `--strict`.
+
+| Option | Effect |
+| --- | --- |
+| `--strict` | Fail on warnings as well as errors. |
+| `--skip-build-check` | Skip entry and bundle checks. Config, SDK, and configured image checks still run; the SDK scan uses existing build output if present. |
+| `--json` | Print a report with issue codes, severities, counts, and bundle stats when available. |
+
+| Area | Errors | Warnings |
+| --- | --- | --- |
+| Config and SDK | Missing or invalid config; missing or invalid `package.json` or missing SDK dependency for non-static projects; no detectable SDK integration or `.initialize(...)` call. If `progression` is `levels`, SDK levels calls must be detectable. | SDK version outside v1, SDK listed only in dev dependencies, no detectable lifecycle calls or shell pause/resume/audio hooks. |
+| Build output | Missing or empty output; entry missing, outside the output directory, or not recognizably HTML; broken symlinks or symlinks pointing outside the output. | Entry isn't `index.html` at the output root; root-relative `src` or `href` in entry HTML; source maps. |
+| Bundle files | More than 1,000 files; any file over 25 MiB; total uncompressed size over 50 MiB by default (`runtime.maxBundleSizeMb` can set a limit up to 100 MiB); invalid artifact paths or forbidden files. | More than 250 files (the direct artifact limit). |
+| Cover and screenshots | Missing configured file or extension other than PNG, JPG, JPEG, or WebP; cover over 5 MiB. | — |
+
+Output paths are relative to `build.output` for upload. They must be at most 240 characters; each slash-separated segment starts with an ASCII letter, digit, `_`, `@`, or `-`, and the remaining characters can also contain `.`. Keep `.env` and `.env.*` files, `.git`, `node_modules`, keys/certificates (`.pem`, `.key`, `.p12`, `.pfx`), and executables/scripts (`.exe`, `.dll`, `.so`, `.dylib`, `.bat`, `.cmd`, `.sh`) out of the output.
+
+SDK checks scan JavaScript, TypeScript, and HTML files up to 2 MiB in `src/` and the configured output. They are pattern checks, not a substitute for playing the game and verifying its SDK behavior.
 
 ```bash
-jumby publish [--dry-run] [--skip-build] [--draft] [--archive] [--version <semver>] [--json]
+jumby validate --skip-build-check
+jumby validate --strict --json
 ```
 
-If `jumby.config.json` has no `gameId`, publish creates the game (`POST /v1/games`) and saves the assigned ID before running the build. Use `--dry-run` to build, validate, and package locally without creating a game or uploading files. Use `--skip-build` only when your existing output is ready to upload.
+### `jumby build`
 
-After building and validating, publish syncs configured metadata and `splash` settings (`PATCH /v1/games/:gameId`) and cover image (`PUT /v1/games/:gameId/cover`), uploads build artifacts directly to R2 via signed URLs (`POST /v1/games/:gameId/artifacts`, with automatic ZIP fallback via `POST /v1/games/:gameId/uploads`), registers the build (`POST /v1/games/:gameId/builds`), and advances build state (`uploaded` -> `validating` -> `published` via `PATCH /v1/builds/:buildId`).
+Runs `build.command` in the project directory, verifies that `build.output` and `entry` exist, and reports the file count and size. With `build.command: null`, it checks the existing files without running a build command.
 
-### Unpublish or delete
+| Option | Effect |
+| --- | --- |
+| `--validate` | Run validation after a successful build; fail if validation reports errors. |
+| `--json` | Print the build summary as JSON. With `--validate`, a separate JSON validation report follows it. |
 
 ```bash
-jumby unpublish [gameId] [--game-id <id>] [--api-url <url>]
-jumby delete [gameId] [--game-id <id>] [--api-url <url>] [--yes]
+jumby build --validate
 ```
 
-Use `unpublish` to take a game offline without deleting it, or `delete` to remove it from Jumby. Both commands require authentication and use the `gameId` in `jumby.config.json` by default. You can target a different game or run outside a project by supplying a positional game ID or `--game-id`; the flag takes precedence if both are supplied.
+### Authentication: `jumby login`, `jumby whoami`, `jumby logout`
 
-Delete prompts for confirmation. Pass `--yes` to skip the prompt; it is required in non-interactive environments. Neither command modifies your local files or clears the ID from `jumby.config.json`.
+Run `jumby login` in a terminal, open the printed URL in your browser, enter the device code, and approve access with your creator account. The CLI polls until you approve, deny, or the code expires. For CI, inject `JUMBY_TOKEN` as a secret and run authenticated commands directly; you don't need to run `login` first.
+
+| Command | Option | Effect |
+| --- | --- | --- |
+| `login` | `--token <token>` | Verify and save a token without the browser flow. |
+| `login` | `--no-verify` | Skip the account lookup when saving a supplied token, or when device approval doesn't return an account. |
+| `login`, `whoami` | `--api-url <url>` | Override the API base URL. |
+| `whoami` | `--offline` | Report credential source and any cached identity without checking whether the token is still valid. |
+| All three | `--json` | Print structured output. For `login`, use with a token: JSON mode hides the interactive URL and code. |
+
+`whoami` checks the current account with the API by default. `logout` attempts to revoke the stored token remotely and removes the local credentials file even if revocation fails. It does not unset environment tokens.
+
+Stored credentials live in `~/.config/jumby/credentials.json` by default. Keep this file private. For authenticated calls, the CLI uses `JUMBY_TOKEN`, then `JUMBY_API_KEY`, then the stored token. API URL precedence is `--api-url`, `JUMBY_API_URL`, the saved URL, then `https://api.jumby.games`.
+
+```bash
+jumby login
+jumby whoami
+jumby whoami --offline --json
+jumby logout
+```
+
+### `jumby skills list` and `jumby skills read <slug> [file...]`
+
+Discover Jumby guides and read them in the terminal. `list` prints each skill's slug, description, when to use it, and referenced files. `read` prints the skill's Markdown plus any referenced files you name. Neither command needs a login or project.
+
+| Option (both commands) | Effect |
+| --- | --- |
+| `--api-url <url>` | Override the API base URL using the same precedence as login. No token is sent. |
+| `--json` | Return the skill list or skill detail as JSON. |
+
+```bash
+jumby skills list
+jumby skills read jumby-game-validation
+jumby skills read jumby-game-validation player-funnel.md --json
+```
+
+### `jumby publish`
+
+Requires authentication except in dry-run mode. If `gameId` is missing, a real publish creates the game and writes its ID to `jumby.config.json` **before** building and validating. Subsequent publishes reuse that ID. After validation, publish packages the files, syncs any configured `description`, `category`, `tags`, and `splash`, and attempts to upload the configured cover. It does not separately upload screenshots or sync leaderboard settings.
+
+| Option | Effect |
+| --- | --- |
+| `--api-url <url>` | Override the API base URL. |
+| `--version <semver>` | Override the version field in the CLI's result. The label is not validated or sent to the API. |
+| `--skip-build` | Reuse existing output. Validation still runs. |
+| `--dry-run` | Build, validate, and package locally. The CLI does not authenticate, create a record, or upload. |
+| `--draft` | Upload and register the build, but don't request the transition to `published`. |
+| `--archive` | Force a single ZIP upload instead of per-file uploads. |
+| `--strict` | Treat validation warnings as failures, including the warning for more than 250 files even with `--archive`. |
+| `--json` | Print the publish result or structured validation failure. |
+
+The CLI uploads directly to R2 using signed URLs. It prefers per-file **artifacts** if the output contains a root `index.html` and no more than 250 files. It uses a ZIP **archive** if those conditions aren't met, if you pass `--archive`, or if artifact uploads return HTTP 503.
+
+After upload, the CLI registers the build. If the API returns `uploaded`, it requests `validating`; if the build is then `validating`, it requests `published` unless this is a draft. `failed` is an error. The API can also return `uploading`; the CLI reports the resulting status without polling for further changes. A published game has a play URL, typically `https://jumby.games/games/<slug>`.
+
+```bash
+jumby publish --dry-run --json
+jumby publish --draft
+jumby publish --skip-build
+```
+
+### `jumby unpublish [gameId]` and `jumby delete [gameId]`
+
+`unpublish` takes a game offline without deleting it. `delete` removes it from Jumby after confirmation. Both require authentication. Neither changes local files or clears `gameId` from your config.
+
+| Option | Applies to | Effect |
+| --- | --- | --- |
+| `--game-id <id>` | Both | Select the game. Overrides the positional ID, which in turn overrides `gameId` in the config. An explicit ID lets you run outside a project. |
+| `--api-url <url>` | Both | Override the API base URL. |
+| `-y, --yes` | Delete only | Skip the confirmation prompt. Required in non-interactive terminals. |
+
+```bash
+jumby unpublish
+jumby delete --game-id YOUR_GAME_ID
+```
 
 ## `jumby.config.json`
+
+Keep this manifest in the project root. Here is the shape for a zero-build game:
 
 ```json
 {
   "schemaVersion": 1,
-  "name": "My Game",
-  "slug": "my-game",
-  "description": "Fast-paced arcade runner.",
-  "category": "arcade",
-  "tags": ["runner", "endless"],
-  "splash": {
-    "mode": "platform",
-    "backgroundColor": "#101828",
-    "accentColor": "#22c55e",
-    "showCover": true
-  },
-  "engine": "custom",
-  "entry": "dist/index.html",
+  "name": "Space Runner",
+  "slug": "space-runner",
+  "entry": "game/index.html",
   "sdk": {
     "package": "@jumby/game-sdk",
     "version": "^1.0.0"
   },
   "build": {
-    "command": "npm run build",
-    "output": "dist"
-  },
-  "leaderboards": [
-    {
-      "id": "high_scores",
-      "name": "High Scores",
-      "sort": "desc",
-      "period": "all_time"
-    }
-  ]
+    "command": null,
+    "output": "game"
+  }
 }
 ```
 
-## Development
+Paths are resolved from the project root. Dots in the table denote nested fields; `[]` denotes each element in an array. Optional fields without a listed default can be omitted.
+
+| Field | Type | Requirements and defaults |
+| --- | --- | --- |
+| `schemaVersion` | number | Required; must be `1`. |
+| `name` | string | Required, 1–120 characters. |
+| `slug` | string | Required, 2–80 characters in lowercase kebab-case (letters, digits, single hyphens between segments). |
+| `gameId` | string | Optional non-empty ID. Leave out for a new game; publish saves the server-assigned value. |
+| `description` | string | Optional, 1–1,000 characters. |
+| `category` | string | Optional, 1–40 characters. |
+| `tags` | string[] | Optional, up to 10 strings of 1–24 characters each. Trimmed and deduplicated. |
+| `splash` | object | Optional; rejects unknown keys. |
+| `splash.mode` | string | Optional: `platform` or `custom`. |
+| `splash.backgroundColor`, `splash.accentColor` | string | Optional six-digit hex colors such as `#101828`; normalized to lowercase. |
+| `splash.showCover` | boolean | Optional; whether to show the cover in the splash. |
+| `progression` | string | Optional: `none` or `levels`. Use `levels` only with SDK levels calls. |
+| `engine` | string | Non-empty; defaults to `custom`. Known labels include `custom`, `phaser`, `pixi`, `canvas`, `three`, `playcanvas`, and `react`; the schema accepts other non-empty strings. |
+| `entry` | string | Non-empty HTML entry path inside the build output. Defaults to `dist/index.html`; set it explicitly if using another output directory. |
+| `sdk` | object | Required. |
+| `sdk.package` | string | Required; must be `@jumby/game-sdk`. |
+| `sdk.version` | string | Required, non-empty. New scaffolds use `^1.0.0`. |
+| `build` | object | Required. |
+| `build.command` | string or null | Required; a non-empty shell command (usually `npm run build` for generated Vite projects), or `null` to use existing static files. |
+| `build.output` | string | Required, non-empty directory path. Generated projects use `game` for HTML or `dist` for Vite. |
+| `assets` | object | Optional. |
+| `assets.cover` | string | Optional non-empty image path; at most 5 MiB. |
+| `assets.screenshots` | string[] | Optional, up to 10 non-empty image paths. |
+| `runtime` | object | Optional. |
+| `runtime.orientation` | string | Optional: `any`, `landscape`, or `portrait`. |
+| `runtime.mobile` | boolean | Optional mobile support setting. |
+| `runtime.maxBundleSizeMb` | number | Optional positive number up to 100; validation uses 50 MiB if omitted. |
+| `leaderboards` | object[] | Optional, up to 20 leaderboard definitions. |
+| `leaderboards[].id` | string | Required and unique, 1–64 characters. Starts with a lowercase letter or digit; remaining characters may also include `_` and `-`. |
+| `leaderboards[].name` | string | Required, 1–100 characters. |
+| `leaderboards[].sort` | string | `desc` (default, highest first) or `asc` (lowest first). |
+| `leaderboards[].period` | string | `all_time` (default), `daily`, `weekly`, or `monthly`. |
+
+## Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `JUMBY_TOKEN` | Token for authenticated commands; takes precedence over stored credentials. |
+| `JUMBY_API_KEY` | Fallback environment token if `JUMBY_TOKEN` is unset. |
+| `JUMBY_API_URL` | API base URL override, unless the command provides `--api-url`. |
+| `JUMBY_CONFIG_DIR` | Directory for `credentials.json`; overrides `XDG_CONFIG_HOME`. |
+| `XDG_CONFIG_HOME` | Credentials go in `$XDG_CONFIG_HOME/jumby` if `JUMBY_CONFIG_DIR` is unset. |
+| `JUMBY_SDK_PATH` | Default SDK source for `init` when using a package-based project and no `--sdk-path`. |
+
+For package-based projects, `jumby dev` sets `JUMBY_LOCAL_DEV=1`, `JUMBY_GAME_SLUG` (configured slug), and `JUMBY_SHELL_URL` (Playtest URL, or an empty string with `--no-shell`) in the child process.
+
+## Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| npm reports a package not found | Use the source install for the CLI. Use the default HTML starter or supply a built local SDK with `--sdk-path` for package-based starters. |
+| Existing project fails to start | Make sure `package.json` has a `dev` script that accepts `--port` and `--host`. For static files, set `build.command` to `null`. If a port is taken, change it with `--port` or `--shell-port`. |
+| SDK doesn't initialize | Open the Playtest URL rather than the raw game URL and check the Inspector and browser console. For the HTML starter, check that the browser can load the hosted SDK. |
+| Assets work locally but not after upload | Avoid root-relative asset URLs. In Vite, set `base: "./"`, rebuild, and run `jumby validate`. |
+| Wrong account or API | Run `jumby whoami` to check your identity, API URL, and credential source. Clear an unintended environment override or sign in again. |
+| Publish fails validation or upload | Check `jumby validate --json` or `jumby publish --dry-run --json`. Use `--archive` when you want a ZIP, but it does not bypass validation. |
+| A deleted game ID is still in your config | Replace it with the intended game's ID or remove it before publishing as a new game. |
+
+## Contributing
+
+Clone the repository and run the same checks used by CI (Node.js 20 and 22):
 
 ```bash
-npm install
+npm ci
 npm run typecheck
 npm run lint
 npm run build
 npm test
 ```
+
+Use `npm run dev` to watch and compile the CLI, `npm run test:watch` to watch tests, and `npm run clean` to remove `dist/`. To try a local build without linking it globally, run `node /path/to/jumby-cli/dist/cli.js --help`.
+
+## License
+
+[MIT](LICENSE).
