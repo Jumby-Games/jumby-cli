@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import pc from "picocolors";
 import { runBuild } from "./commands/build.js";
 import { runDev } from "./commands/dev.js";
@@ -7,7 +7,7 @@ import { runDelete, runUnpublish } from "./commands/game-lifecycle.js";
 import { runInit, type PackageManager } from "./commands/init.js";
 import { runLogin } from "./commands/login.js";
 import { runLogout } from "./commands/logout.js";
-import { runPublish } from "./commands/publish.js";
+import { runPlaytest, runPublish } from "./commands/publish.js";
 import { runSkillsList, runSkillsRead } from "./commands/skills.js";
 import { runValidate } from "./commands/validate.js";
 import { runWhoami } from "./commands/whoami.js";
@@ -187,7 +187,8 @@ export function createProgram(): Command {
     .option("--skip-build", "Skip running the build command before publishing")
     .option("--dry-run", "Run build, validation, and packaging without uploading")
     .option("--draft", "Upload build without immediately publishing a public release")
-    .option("--archive", "Upload a single ZIP archive instead of per-file artifacts")
+    .addOption(new Option("--archive").hideHelp())
+    .option("-y, --yes", "Confirm the first public release without prompting")
     .option("--strict", "Treat validation warnings as errors")
     .option("--json", "Output publish result as JSON")
     .action(async (opts) => {
@@ -198,6 +199,23 @@ export function createProgram(): Command {
         dryRun: opts.dryRun,
         draft: opts.draft,
         archive: opts.archive,
+        yes: opts.yes,
+        strict: opts.strict,
+        json: opts.json,
+      });
+    });
+
+  program
+    .command("playtest")
+    .description("Upload a preview build and print its private playtest link")
+    .option("--api-url <url>", "Jumby API base URL")
+    .option("--skip-build", "Skip running the build command before uploading")
+    .option("--strict", "Treat validation warnings as errors")
+    .option("--json", "Output playtest result as JSON")
+    .action(async (opts) => {
+      await runPlaytest({
+        apiUrl: opts.apiUrl,
+        skipBuild: opts.skipBuild,
         strict: opts.strict,
         json: opts.json,
       });

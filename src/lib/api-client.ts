@@ -68,6 +68,7 @@ export interface GameRecord {
   coverImage?: string | null;
   splash?: SplashConfig | null;
   createdAt?: string;
+  publishedAt?: string | null;
 }
 
 export interface ArtifactUploadTarget {
@@ -91,6 +92,7 @@ export type BuildState =
   | "uploading"
   | "uploaded"
   | "validating"
+  | "preview"
   | "published"
   | "failed";
 
@@ -104,6 +106,15 @@ export interface BuildRecord {
   playUrl?: string;
   dashboardUrl?: string;
   createdAt?: string;
+}
+
+export interface CreatePlaytestResponse {
+  build: BuildRecord;
+  playtest: {
+    id: string;
+    token: string;
+    expiresAt: string;
+  };
 }
 
 export interface JumbyApiClientOptions {
@@ -261,6 +272,10 @@ export class JumbyApiClient {
     return this.requestJson<GameRecord>("POST", "/v1/games", input);
   }
 
+  async getGame(gameId: string): Promise<GameRecord> {
+    return this.requestJson<GameRecord>("GET", `/v1/games/${encodeURIComponent(gameId)}`);
+  }
+
   async unpublishGame(gameId: string): Promise<void> {
     await this.requestJson<void>(
       "POST",
@@ -404,6 +419,14 @@ export class JumbyApiClient {
     return this.requestJson<BuildRecord>(
       "POST",
       `/v1/games/${encodeURIComponent(gameId)}/builds`,
+      { buildId }
+    );
+  }
+
+  async createPlaytest(gameId: string, buildId: string): Promise<CreatePlaytestResponse> {
+    return this.requestJson<CreatePlaytestResponse>(
+      "POST",
+      `/v1/games/${encodeURIComponent(gameId)}/playtests`,
       { buildId }
     );
   }
