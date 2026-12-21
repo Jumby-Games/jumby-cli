@@ -5,7 +5,6 @@ import {
   DEFAULT_MAX_BUNDLE_SIZE_BYTES,
   MAX_ARTIFACT_FILE_COUNT,
   MAX_COVER_SIZE_BYTES,
-  MAX_FILE_COUNT,
   MAX_SINGLE_FILE_SIZE_BYTES,
   PLATFORM_MAX_BUNDLE_SIZE_BYTES,
   SDK_MAJOR_VERSION,
@@ -110,17 +109,22 @@ interface PackageJsonShape {
   devDependencies?: Record<string, string>;
 }
 
-const LEVELS_METHODS_PATTERN =
-  "(?:configure|current|get|start|complete|fail|unlock|getStreak|saveCheckpoint|getCheckpoint|clearCheckpoint|unlockHint|skip)";
-const DIRECT_LEVELS_CALL_REGEX = new RegExp(
-  `(?:\\b(?:jumby|sdk)|window\\.JumbySDK)\\.levels\\.${LEVELS_METHODS_PATTERN}\\s*\\(`
+const sdkObject = String.raw`\b(?:jumby|sdk|(?:window\s*\.\s*)?JumbySDK)\b`;
+const sdk = String.raw`${sdkObject}\s*\.\s*`;
+const initializeCall = new RegExp(String.raw`${sdk}initialize\s*\(`);
+const lifecycleCall = new RegExp(
+  String.raw`${sdk}(?:ready|start|pause|resume|over|restart|loadingStart|loadingProgress|loadingFinished|report)\s*\(`
 );
-const ALIASED_LEVELS_BINDING_REGEX =
-  /(?:const|let|var)\s+(?:(\w+)\s*=\s*(?:jumby|sdk)\.levels\b|\{\s*[^}]*\blevels\b(?:\s*:\s*(\w+))?[^}]*\}\s*=\s*(?:jumby|sdk)\b)/;
+const levelMethod = String.raw`\s*\.\s*(?:configure|current|get|start|complete|fail|unlock|getStreak|saveCheckpoint|clearCheckpoint|unlockHint|skip)\s*\(`;
+const directLevelsCall = new RegExp(`${sdk}levels${levelMethod}`);
+const levelsBinding = new RegExp(
+  String.raw`\b(?:const|let|var)\s+(?:([\w$]+)\s*=\s*${sdk}levels\b|\{[^{}]*\blevels\b(?:\s*:\s*([\w$]+))?[^{}]*\}\s*=\s*${sdkObject})`,
+  "g"
+);
 
 async function inspectSdkIntegration(
-  projectDir: string,
-  outputDir?: string
+  scanDir: string,
+  sourceOnly: boolean
 ): Promise<{
   hasSdkImport: boolean;
   hasInitializeCall: boolean;
@@ -128,32 +132,28 @@ async function inspectSdkIntegration(
   hasShellHooks: boolean;
   hasLevelsCall: boolean;
 }> {
-  const dirsToScan: string[] = [];
-  const srcDir = path.join(projectDir, "src");
-  if (await pathExists(srcDir)) {
-    dirsToScan.push(srcDir);
-  }
-  if (outputDir && (await pathExists(outputDir))) {
-    dirsToScan.push(outputDir);
-  }
-
   let hasSdkImport = false;
-  let hasInitializeCall = false;
-  let hasLifecycleCall = false;
   let hasShellHooks = false;
-  let hasLevelsCall = false;
+  const sources: string[] = [];
 
-  for (const dir of dirsToScan) {
-    const collected = await collectDirectoryFiles(dir);
+  if (await pathExists(scanDir)) {
+    const collected = await collectDirectoryFiles(scanDir);
     for (const file of collected.files) {
       const ext = path.extname(file.relativePath).toLowerCase();
-      if (!SOURCE_EXTENSIONS.has(ext) && ext !== ".html") {
-        continue;
-      }
-      if (file.sizeBytes > 2 * 1024 * 1024) {
+      const isHtml = ext === ".html" || ext === ".htm";
+      if (!isHtml && !(sourceOnly ? SOURCE_EXTENSIONS.has(ext) : ext === ".js" || ext === ".mjs")) {
         continue;
       }
       const content = await readFile(file.absolutePath, "utf8");
+      if (isHtml) {
+        for (const [, script] of content
+          .replace(/<!--[\s\S]*?-->/g, "")
+          .matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)) {
+          if (script) sources.push(script);
+        }
+      } else {
+        sources.push(content);
+      }
       if (
         content.includes(SDK_PACKAGE_NAME) ||
         /\bnew\s+Jumby\s*\(/.test(content) ||
@@ -161,54 +161,29 @@ async function inspectSdkIntegration(
       ) {
         hasSdkImport = true;
       }
-      if (/\.initialize\s*\(/.test(content)) {
-        hasInitializeCall = true;
-      }
-      if (
-        /\b(?:jumby|sdk)\.(loadingStart|loadingProgress|loadingFinished|ready|start|pause|resume|over|restart|report)\s*\(/.test(
-          content
-        ) ||
-        /lifecycle\.(ready|start|pause|resume|over|restart)\s*\(/.test(
-          content
-        ) ||
-        /["']game\.(loadingStart|loadingProgress|loadingFinished|ready|start)["']/.test(
-          content
-        )
-      ) {
-        hasLifecycleCall = true;
-      }
       if (
         /\.on\s*\(\s*["']game\.(pause|resume|audioMute)["']/.test(content) ||
         /["']game\.audioMute["']/.test(content)
       ) {
         hasShellHooks = true;
       }
-      if (!hasLevelsCall) {
-        if (DIRECT_LEVELS_CALL_REGEX.test(content)) {
-          hasLevelsCall = true;
-        } else {
-          const aliasMatch = content.match(ALIASED_LEVELS_BINDING_REGEX);
-          if (aliasMatch) {
-            const alias = aliasMatch[1] ?? aliasMatch[2] ?? "levels";
-            const escapedAlias = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            const aliasedCallRegex = new RegExp(
-              `\\b${escapedAlias}\\.${LEVELS_METHODS_PATTERN}\\s*\\(`
-            );
-            if (aliasedCallRegex.test(content)) {
-              hasLevelsCall = true;
-            }
-          }
-        }
-      }
     }
   }
 
+  const code = sources.map((source) =>
+    source.replace(/\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/[^\r\n]*/g, " ")
+  ).join("\n");
+  const hasInitializeCall = initializeCall.test(code);
   return {
-    hasSdkImport,
+    hasSdkImport: hasSdkImport || (!sourceOnly && hasInitializeCall),
     hasInitializeCall,
-    hasLifecycleCall,
+    hasLifecycleCall: lifecycleCall.test(code),
     hasShellHooks,
-    hasLevelsCall,
+    hasLevelsCall: directLevelsCall.test(code) ||
+      Array.from(code.matchAll(levelsBinding)).some(([, assigned, renamed]) => {
+        const binding = (assigned ?? renamed ?? "levels").replaceAll("$", "\\$");
+        return new RegExp(String.raw`(?:^|[^\w$])${binding}${levelMethod}`).test(code);
+      }),
   };
 }
 
@@ -304,33 +279,40 @@ export async function runValidate(
     ? path.resolve(projectDir, config.build.output)
     : undefined;
 
-  // Inspect SDK integration in source / build
-  const sdkScan = await inspectSdkIntegration(projectDir, outputDir);
-  if (!sdkScan.hasSdkImport) {
+  const sourceOnly = Boolean(options.skipBuildCheck && config?.build.command !== null);
+  const sdkScan = await inspectSdkIntegration(
+    sourceOnly || !outputDir ? path.join(projectDir, "src") : outputDir,
+    sourceOnly || !outputDir
+  );
+  const sdkLocation = sourceOnly ? "src/" : "build output";
+  const sdkHint = sourceOnly
+    ? undefined
+    : "Keep the SDK calls in a small unminified JavaScript file included in the build output.";
+  if (sourceOnly && !sdkScan.hasSdkImport) {
     issues.push({
       code: "SDK_IMPORT_MISSING",
       severity: "error",
-      message: `No "${SDK_PACKAGE_NAME}" import, Jumby instance, or window.JumbySDK found in src/ or build output.`,
-      hint: `Import { jumby } from "${SDK_PACKAGE_NAME}" and call await jumby.initialize({ gameId }).`,
+      message: `No "${SDK_PACKAGE_NAME}" import, Jumby instance, or window.JumbySDK found in src/.`,
+      hint: `Import { jumby } from "${SDK_PACKAGE_NAME}" and call await jumby.initialize({ gameId, shellOrigin }).`,
     });
-  } else {
-    if (!sdkScan.hasInitializeCall) {
-      issues.push({
-        code: "SDK_INITIALIZE_MISSING",
-        severity: "error",
-        message: "Jumby SDK is imported but `.initialize(...)` call was not found.",
-        hint: "Call `await jumby.initialize({ gameId })` during game startup.",
-      });
-    }
-    if (!sdkScan.hasLifecycleCall) {
-      issues.push({
-        code: "SDK_LIFECYCLE_MISSING",
-        severity: "warning",
-        message:
-          "No Jumby lifecycle call (`jumby.ready()` / `jumby.start()`) detected.",
-        hint: "Call `jumby.ready()` once loaded and `jumby.start()` when gameplay begins.",
-      });
-    }
+  }
+  if (!sdkScan.hasInitializeCall) {
+    issues.push({
+      code: "SDK_INITIALIZE_MISSING",
+      severity: "error",
+      message: `Call jumby.initialize({ gameId, shellOrigin }) in ${sdkLocation}.`,
+      hint: sdkHint,
+    });
+  }
+  if (!sdkScan.hasLifecycleCall) {
+    issues.push({
+      code: "SDK_LIFECYCLE_MISSING",
+      severity: "error",
+      message: `Report the game lifecycle through the SDK in ${sdkLocation}, starting with jumby.ready().`,
+      hint: sdkHint,
+    });
+  }
+  if (sdkScan.hasSdkImport) {
     if (!sdkScan.hasShellHooks) {
       issues.push({
         code: "SDK_SHELL_HOOKS_MISSING",
@@ -347,7 +329,7 @@ export async function runValidate(
       code: "SDK_LEVELS_MISSING",
       severity: "error",
       message:
-        'jumby.config.json declares "progression": "levels", but no `jumby.levels` calls (`configure`, `start`, `complete`, `current`, etc.) were found in src/ or build output.',
+        `jumby.config.json declares "progression": "levels", but no \`jumby.levels\` calls were found in ${sdkLocation}.`,
       hint: "Use `jumby.levels.configure(...)`, `jumby.levels.start(id)`, and `jumby.levels.complete(id, metrics?)` (or `jumby.levels.current()`) to track level progression, or remove `progression` if this is not a level-based game.",
     });
   }
@@ -389,8 +371,8 @@ export async function runValidate(
         if (relEntry !== "index.html") {
           issues.push({
             code: "ENTRY_NOT_ROOT_INDEX",
-            severity: "warning",
-            message: `Entry file "${relEntry}" is not "index.html" at the root of "${config.build.output}".`,
+          severity: "error",
+          message: `Entry file "${relEntry}" is not "index.html" at the root of "${config.build.output}".`,
             hint: "Jumby artifact hosting serves index.html from the root of the build output directory.",
           });
         }
@@ -437,19 +419,12 @@ export async function runValidate(
         });
       }
 
-      if (collected.files.length > MAX_FILE_COUNT) {
-        issues.push({
-          code: "FILE_COUNT_EXCEEDED",
-          severity: "error",
-          message: `Build output has ${collected.files.length} files, exceeding the limit of ${MAX_FILE_COUNT}.`,
-          hint: "Bundle assets or sprite sheets to reduce total file count.",
-        });
-      } else if (collected.files.length > MAX_ARTIFACT_FILE_COUNT) {
+      if (collected.files.length > MAX_ARTIFACT_FILE_COUNT) {
         issues.push({
           code: "ARTIFACT_FILE_COUNT_EXCEEDED",
-          severity: "warning",
+          severity: "error",
           message: `Build output has ${collected.files.length} files, exceeding the direct artifact upload limit of ${MAX_ARTIFACT_FILE_COUNT}.`,
-          hint: "Reduce file count below 250 (e.g. sprite atlases) for direct artifact hosting, or publish with --archive.",
+          hint: `Reduce the output to ${MAX_ARTIFACT_FILE_COUNT} files or fewer (e.g. use sprite atlases).`,
         });
       }
 

@@ -1,10 +1,10 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import JSZip from "jszip";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runInit } from "../src/commands/init.js";
-import { runPublish } from "../src/commands/publish.js";
+import { runPlaytest, runPublish } from "../src/commands/publish.js";
 import type { FetchLike } from "../src/lib/api-client.js";
 
 const tempDirs: string[] = [];
@@ -30,7 +30,7 @@ async function makeValidProject(): Promise<string> {
   );
   await writeFile(
     path.join(dir, "dist/assets/main.js"),
-    "console.log('ready');"
+    await readFile(path.join(dir, "src/main.ts"), "utf8")
   );
   return dir;
 }
@@ -44,6 +44,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   process.env = { ...origEnv };
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
@@ -56,6 +57,12 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+async function assignGameId(dir: string): Promise<void> {
+  const cfgPath = path.join(dir, "jumby.config.json");
+  const cfg = JSON.parse(await readFile(cfgPath, "utf8"));
+  await writeFile(cfgPath, JSON.stringify({ ...cfg, gameId: GAME_UUID }));
 }
 
 describe("jumby publish", () => {
@@ -168,6 +175,7 @@ describe("jumby publish", () => {
       cwd: dir,
       apiUrl: "https://api.test.jumby.gg",
       fetchFn: mockFetch,
+      yes: true,
       commandRunner: async (_command, cwd) => {
         const config = JSON.parse(await readFile(path.join(cwd, "jumby.config.json"), "utf8"));
         expect(config.gameId).toBe(GAME_UUID);
@@ -216,86 +224,99 @@ describe("jumby publish", () => {
     process.env.JUMBY_TOKEN = "pub-token-abc";
     fetchFn
       .mockResolvedValueOnce(jsonResponse({ id: GAME_UUID }, 201))
-      .mockResolvedValueOnce(jsonResponse({
-        buildId: BUILD_UUID,
-        uploadUrl: "https://r2.signed.example/static.zip",
-      }, 201))
       .mockImplementationOnce(async (_url, init) => {
-        const zip = await JSZip.loadAsync(init?.body as Buffer);
-        expect(Object.keys(zip.files).sort()).toEqual(["index.html", "jumby-game-id.js", "main.js"]);
-        expect(await zip.file("jumby-game-id.js")?.async("string")).toContain(JSON.stringify(GAME_UUID));
+        const { files } = JSON.parse(String(init?.body)) as { files: string[] };
+        expect(files).toEqual(["index.html", "jumby-game-id.js", "main.js"]);
+        return jsonResponse({
+          buildId: BUILD_UUID,
+          uploads: files.map((file) => ({ path: file, url: `https://r2.signed.example/${file}` })),
+        }, 201);
+      })
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockImplementationOnce(async (_url, init) => {
+        expect(String(init?.body)).toContain(JSON.stringify(GAME_UUID));
         return new Response(null, { status: 200 });
       })
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
       .mockResolvedValueOnce(jsonResponse({ id: BUILD_UUID, gameId: GAME_UUID, status: "validating" }));
     const published = await runPublish({
-      cwd: dir, apiUrl: "https://api.test.jumby.gg", strict: true, archive: true, draft: true, commandRunner, fetchFn,
+      cwd: dir, apiUrl: "https://api.test.jumby.gg", strict: true, draft: true, commandRunner, fetchFn,
     });
     expect(published.gameId).toBe(GAME_UUID);
+    expect(published.status).toBe("validating");
+    expect(published.playUrl).toBeUndefined();
     expect(commandRunner).not.toHaveBeenCalled();
-    expect(fetchFn).toHaveBeenCalledTimes(4);
+    expect(fetchFn).toHaveBeenCalledTimes(6);
   });
 
-  it("falls back to /uploads ZIP flow when /artifacts returns 503 and respects --draft", async () => {
+  it.each(["signing", "upload"])("stops on a 503 during artifact %s without falling back to ZIP", async (stage) => {
     const dir = await makeValidProject();
     process.env.JUMBY_TOKEN = "pub-token-abc";
+    await assignGameId(dir);
+    const fetchFn = vi.fn<FetchLike>();
+    if (stage === "upload") {
+      fetchFn.mockResolvedValueOnce(jsonResponse({
+        buildId: BUILD_UUID,
+        uploads: [{ path: "index.html", url: "https://r2.signed.example/index.html" }],
+      }, 201));
+    }
+    fetchFn.mockResolvedValueOnce(jsonResponse({ error: "Artifact uploads unavailable" }, 503));
+    await expect(runPublish({ cwd: dir, skipBuild: true, draft: true, fetchFn }))
+      .rejects.toThrow("Artifact uploads are temporarily unavailable (HTTP 503). Try again later.");
+    expect(fetchFn.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      `/v1/games/${GAME_UUID}/artifacts`,
+      ...(stage === "upload" ? ["/index.html"] : []),
+    ]);
+  });
 
-    // Pre-populate gameId so createGame is skipped
-    const cfgPath = path.join(dir, "jumby.config.json");
-    const cfg = JSON.parse(await readFile(cfgPath, "utf8")) as Record<string, unknown>;
-    cfg.gameId = GAME_UUID;
-    await writeFile(cfgPath, JSON.stringify(cfg, null, 2));
-
-    const mockFetch: FetchLike = async (input, init) => {
-      const url = String(input);
-      const method = init?.method ?? "GET";
-
-      if (url.endsWith(`/v1/games/${GAME_UUID}/artifacts`)) {
-        return jsonResponse({ error: "Artifact uploads unavailable" }, 503);
-      }
-      if (url.endsWith(`/v1/games/${GAME_UUID}/uploads`)) {
-        return jsonResponse(
-          {
-            buildId: BUILD_UUID,
-            uploadUrl: `https://r2.signed.example/games/${GAME_UUID}/builds/${BUILD_UUID}.zip`,
-            headers: { "If-None-Match": "*" },
-          },
-          201
-        );
-      }
-      if (url.startsWith("https://r2.signed.example/games/")) {
-        expect((init?.headers as Record<string, string>)?.["Content-Type"]).toBe(
-          "application/zip"
-        );
-        return new Response(null, { status: 200 });
-      }
-      if (url.endsWith(`/v1/games/${GAME_UUID}/builds`)) {
-        return jsonResponse(
-          { id: BUILD_UUID, gameId: GAME_UUID, status: "uploaded" },
-          201
-        );
-      }
-      if (url.endsWith(`/v1/builds/${BUILD_UUID}`) && method === "PATCH") {
-        const body = JSON.parse(String(init?.body)) as { status: string };
-        return jsonResponse({
-          id: BUILD_UUID,
-          gameId: GAME_UUID,
-          status: body.status,
-        });
-      }
-      return jsonResponse({ error: "Unexpected URL" }, 404);
-    };
-
-    const res = await runPublish({
-      cwd: dir,
-      apiUrl: "https://api.test.jumby.gg",
-      skipBuild: true,
-      draft: true,
-      fetchFn: mockFetch,
+  it("rejects --archive without making requests", async () => {
+    const fetchFn = vi.fn<FetchLike>();
+    await expect(runPublish({ archive: true, fetchFn })).rejects.toMatchObject({
+      message: expect.stringContaining("--archive option is no longer supported"),
+      hint: expect.stringContaining("Remove --archive"),
     });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
 
-    expect(res.uploadMode).toBe("archive");
-    expect(res.status).toBe("validating");
-    expect(res.playUrl).toBeUndefined();
+  it("does not request uploads for over 250 files", async () => {
+    const dir = await makeValidProject();
+    process.env.JUMBY_TOKEN = "pub-token-abc";
+    await assignGameId(dir);
+    await Promise.all(Array.from({ length: 249 }, (_, i) => writeFile(
+      path.join(dir, "dist/assets", `asset-${i}.txt`), "asset"
+    )));
+    const fetchFn = vi.fn<FetchLike>();
+    await expect(runPublish({ cwd: dir, skipBuild: true, yes: true, fetchFn }))
+      .rejects.toThrow("Publish aborted: validation failed");
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("requires --yes without a TTY on first release (gameId exists: %s)", async (hasGameId) => {
+    const dir = await makeValidProject();
+    process.env.JUMBY_TOKEN = "pub-token-abc";
+    vi.spyOn(process, "stdin", "get").mockReturnValue(new PassThrough() as unknown as typeof process.stdin);
+    if (hasGameId) await assignGameId(dir);
+    const fetchFn = vi.fn<FetchLike>().mockResolvedValueOnce(jsonResponse({ id: GAME_UUID, publishedAt: null }));
+    await expect(runPublish({ cwd: dir, skipBuild: true, fetchFn }))
+      .rejects.toThrow("pass --yes in a non-interactive terminal");
+    expect(fetchFn.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.method]))
+      .toEqual(hasGameId ? [[`/v1/games/${GAME_UUID}`, "GET"]] : []);
+  });
+
+  it.each(["", "n", "yes"])("honors the first publish prompt for answer %j", async (answer) => {
+    const dir = await makeValidProject();
+    process.env.JUMBY_TOKEN = "pub-token-abc";
+    const stdin = Object.assign(new PassThrough(), { isTTY: true });
+    vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as unknown as typeof process.stdin);
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const fetchFn = vi.fn<FetchLike>()
+      .mockResolvedValueOnce(jsonResponse({ id: GAME_UUID }, 201))
+      .mockResolvedValueOnce(jsonResponse({ error: "Artifact uploads unavailable" }, 503));
+    const result = runPublish({ cwd: dir, skipBuild: true, fetchFn, json: true });
+    stdin.end(`${answer}\n`);
+    await expect(result).rejects.toThrow(answer === "yes" ? "Try again later" : "Publish cancelled");
+    expect(stderr).toHaveBeenCalledWith('Publish "publishable-game" publicly? [y/N] ');
+    expect(fetchFn).toHaveBeenCalledTimes(answer === "yes" ? 2 : 0);
   });
 
   it("syncs description, category, tags, and splash via PATCH /v1/games/:id when configured", async () => {
@@ -333,6 +354,13 @@ describe("jumby publish", () => {
           id: GAME_UUID,
           name: "Publishable Game",
           slug: "publishable-game",
+        });
+      }
+      if (url.endsWith(`/v1/games/${GAME_UUID}`) && method === "GET") {
+        return jsonResponse({
+          id: GAME_UUID,
+          unpublished: true,
+          publishedAt: "2026-12-01T00:00:00.000Z",
         });
       }
       if (url.endsWith(`/v1/games/${GAME_UUID}/artifacts`)) {
@@ -393,7 +421,10 @@ describe("jumby publish", () => {
         showCover: true,
       },
     });
-    expect(trace[0]).toBe(`PATCH https://api.test.jumby.gg/v1/games/${GAME_UUID}`);
+    expect(trace.slice(0, 2)).toEqual([
+      `GET https://api.test.jumby.gg/v1/games/${GAME_UUID}`,
+      `PATCH https://api.test.jumby.gg/v1/games/${GAME_UUID}`,
+    ]);
   });
 
   it("aborts publish if local validation fails", async () => {
@@ -409,7 +440,7 @@ describe("jumby publish", () => {
     process.env.JUMBY_TOKEN = "pub-token-abc";
 
     const fetchFn = vi.fn<FetchLike>().mockResolvedValueOnce(jsonResponse({ id: GAME_UUID }, 201));
-    await expect(runPublish({ cwd: dir, skipBuild: true, fetchFn })).rejects.toThrow(
+    await expect(runPublish({ cwd: dir, skipBuild: true, yes: true, fetchFn })).rejects.toThrow(
       "Publish aborted: validation failed"
     );
     expect(fetchFn).toHaveBeenCalledTimes(1);
@@ -420,5 +451,57 @@ describe("jumby publish", () => {
     await expect(runPublish({ cwd: dir, skipBuild: true })).rejects.toThrow(
       "Authentication required to publish"
     );
+  });
+});
+
+describe("jumby playtest", () => {
+  it.each([false, true])("uploads artifacts and prints a private link (--json: %s)", async (json) => {
+    const dir = await makeValidProject();
+    process.env.JUMBY_TOKEN = "pub-token-abc";
+    delete process.env.JUMBY_WEB_ORIGIN;
+    if (json) process.env.JUMBY_WEB_ORIGIN = "https://staging.jumby.example";
+    const token = "exampleplaytesttoken123456789012";
+    const expiresAt = "2026-12-29T00:00:00.000Z";
+    const fetchFn = vi.fn<FetchLike>()
+      .mockResolvedValueOnce(jsonResponse({ id: GAME_UUID }, 201))
+      .mockResolvedValueOnce(jsonResponse({
+        buildId: BUILD_UUID,
+        uploads: [
+          { path: "assets/main.js", url: "https://r2.signed.example/assets/main.js" },
+          { path: "index.html", url: "https://r2.signed.example/index.html" },
+        ],
+      }, 201))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(jsonResponse({
+        build: { id: BUILD_UUID, gameId: GAME_UUID, status: "preview" },
+        playtest: { id: "preview-id", token, expiresAt },
+      }, 201));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const result = await runPlaytest({ cwd: dir, json, skipBuild: true, fetchFn });
+    expect(result).toEqual({
+      gameId: GAME_UUID,
+      buildId: BUILD_UUID,
+      status: "preview",
+      playtestId: "preview-id",
+      playtestUrl: `${json ? "https://staging.jumby.example" : "https://jumby.games"}/playtest/${token}`,
+      expiresAt,
+    });
+    if (json) {
+      expect(stdout).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(stdout.mock.calls[0]?.[0]))).toEqual(result);
+      expect(log).not.toHaveBeenCalled();
+    } else {
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(result.playtestUrl));
+    }
+    expect(fetchFn.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.method])).toEqual([
+      ["/v1/games", "POST"],
+      [`/v1/games/${GAME_UUID}/artifacts`, "POST"],
+      ["/assets/main.js", "PUT"],
+      ["/index.html", "PUT"],
+      [`/v1/games/${GAME_UUID}/playtests`, "POST"],
+    ]);
+    expect(JSON.parse(String(fetchFn.mock.calls[4]?.[1]?.body))).toEqual({ buildId: BUILD_UUID });
   });
 });

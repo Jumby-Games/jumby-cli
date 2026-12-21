@@ -43,7 +43,7 @@ jumby validate
 jumby publish --dry-run
 ```
 
-To release the game publicly, run `jumby login` then `jumby publish`. Use `jumby publish --draft` instead to upload without requesting public release.
+Run `jumby login`, then `jumby playtest` to upload a private preview and get a shareable link. When you're ready to go live, run `jumby publish` and confirm the first public release.
 
 ## Command reference
 
@@ -114,19 +114,19 @@ Checks the project without running a build. Errors cause exit code 1; warnings o
 | Option | Effect |
 | --- | --- |
 | `--strict` | Fail on warnings as well as errors. |
-| `--skip-build-check` | Skip entry and bundle checks. Config, SDK, and configured image checks still run; the SDK scan uses existing build output if present. |
+| `--skip-build-check` | Skip entry and bundle checks. Check SDK calls in `src/` (or in the static game directory when there is no build command). Config and image checks still run. |
 | `--json` | Print a report with issue codes, severities, counts, and bundle stats when available. |
 
 | Area | Errors | Warnings |
 | --- | --- | --- |
-| Config and SDK | Missing or invalid config; missing or invalid `package.json` or missing SDK dependency for non-static projects; no detectable SDK integration or `.initialize(...)` call. If `progression` is `levels`, SDK levels calls must be detectable. | SDK version outside v1, SDK listed only in dev dependencies, no detectable lifecycle calls or shell pause/resume/audio hooks. |
-| Build output | Missing or empty output; entry missing, outside the output directory, or not recognizably HTML; broken symlinks or symlinks pointing outside the output. | Entry isn't `index.html` at the output root; root-relative `src` or `href` in entry HTML; source maps. |
-| Bundle files | More than 1,000 files; any file over 25 MiB; total uncompressed size over 50 MiB by default (`runtime.maxBundleSizeMb` can set a limit up to 100 MiB); invalid artifact paths or forbidden files. | More than 250 files (the direct artifact limit). |
+| Config and SDK | Missing or invalid config; missing or invalid `package.json` or missing SDK dependency for non-static projects; no detectable SDK initialization or lifecycle call. If `progression` is `levels`, SDK levels calls must be detectable. | SDK version outside v1, SDK listed only in dev dependencies, no detectable shell pause/resume/audio hooks. |
+| Build output | Missing or empty output; configured entry isn't a valid root `index.html`; symlinks pointing outside the output. | Root-relative `src` or `href` in entry HTML; source maps. |
+| Bundle files | More than 250 files; any file over 25 MiB; total uncompressed size over 50 MiB by default (`runtime.maxBundleSizeMb` can set a limit up to 100 MiB); invalid artifact paths or forbidden files. | — |
 | Cover and screenshots | Missing configured file or extension other than PNG, JPG, JPEG, or WebP; cover over 5 MiB. | — |
 
 Output paths are relative to `build.output` for upload. They must be at most 240 characters; each slash-separated segment starts with an ASCII letter, digit, `_`, `@`, or `-`, and the remaining characters can also contain `.`. Keep `.env` and `.env.*` files, `.git`, `node_modules`, keys/certificates (`.pem`, `.key`, `.p12`, `.pfx`), and executables/scripts (`.exe`, `.dll`, `.so`, `.dylib`, `.bat`, `.cmd`, `.sh`) out of the output.
 
-SDK checks scan JavaScript, TypeScript, and HTML files up to 2 MiB in `src/` and the configured output. They are pattern checks, not a substitute for playing the game and verifying its SDK behavior.
+By default, the SDK checks scan built JavaScript and inline HTML scripts, matching the text checks used for MCP uploads. Keep calls such as `jumby.initialize({ gameId, shellOrigin })` and `jumby.ready()` in a small unminified JavaScript file included in the output if your bundler renames the SDK variable. These checks don't exercise the runtime handshake; playtest the build to verify it works.
 
 ```bash
 jumby validate --skip-build-check
@@ -184,6 +184,19 @@ jumby skills read jumby-game-validation
 jumby skills read jumby-game-validation player-funnel.md --json
 ```
 
+### `jumby playtest`
+
+Builds, validates, and uploads a private preview without making a public release. Requires authentication and creates and saves a game ID if needed. The command prints a shareable link and its expiration; share the link only with intended testers.
+
+| Option | Effect |
+| --- | --- |
+| `--api-url <url>` | Override the API base URL. |
+| `--skip-build` | Reuse existing output. Validation still runs. |
+| `--strict` | Treat validation warnings as failures. |
+| `--json` | Print the result, including `playtestUrl` and `expiresAt`, or a structured validation failure. |
+
+The link uses `https://jumby.games` by default. For a custom installation, set `JUMBY_WEB_ORIGIN` to its player site origin.
+
 ### `jumby publish`
 
 Requires authentication except in dry-run mode. If `gameId` is missing, a real publish creates the game and writes its ID to `jumby.config.json` **before** building and validating. Subsequent publishes reuse that ID. After validation, publish packages the files, syncs any configured `description`, `category`, `tags`, and `splash`, and attempts to upload the configured cover. It does not separately upload screenshots or sync leaderboard settings.
@@ -195,11 +208,11 @@ Requires authentication except in dry-run mode. If `gameId` is missing, a real p
 | `--skip-build` | Reuse existing output. Validation still runs. |
 | `--dry-run` | Build, validate, and package locally. The CLI does not authenticate, create a record, or upload. |
 | `--draft` | Upload and register the build, but don't request the transition to `published`. |
-| `--archive` | Force a single ZIP upload instead of per-file uploads. |
-| `--strict` | Treat validation warnings as failures, including the warning for more than 250 files even with `--archive`. |
+| `-y, --yes` | Confirm the first public release without prompting. Required on first release in CI or another non-interactive terminal. |
+| `--strict` | Treat validation warnings as failures. |
 | `--json` | Print the publish result or structured validation failure. |
 
-The CLI uploads directly to R2 using signed URLs. It prefers per-file **artifacts** if the output contains a root `index.html` and no more than 250 files. It uses a ZIP **archive** if those conditions aren't met, if you pass `--archive`, or if artifact uploads return HTTP 503.
+Both `publish` and `playtest` upload per-file **artifacts** directly to R2 using signed URLs. The output must contain a root `index.html` and at most 250 files. The CLI no longer supports `--archive` because ZIPs aren't served by the game runtime. If artifact uploads return HTTP 503, try again later. Dry runs still create a ZIP in memory to calculate packaging statistics.
 
 After upload, the CLI registers the build. If the API returns `uploaded`, it requests `validating`; if the build is then `validating`, it requests `published` unless this is a draft. `failed` is an error. The API can also return `uploading`; the CLI reports the resulting status without polling for further changes. A published game has a play URL, typically `https://jumby.games/games/<slug>`.
 
@@ -276,11 +289,13 @@ Paths are resolved from the project root. Dots in the table denote nested fields
 | `runtime.orientation` | string | Optional: `any`, `landscape`, or `portrait`. |
 | `runtime.mobile` | boolean | Optional mobile support setting. |
 | `runtime.maxBundleSizeMb` | number | Optional positive number up to 100; validation uses 50 MiB if omitted. |
-| `leaderboards` | object[] | Optional, up to 20 leaderboard definitions. |
+| `leaderboards` | object[] | Optional, up to 20 local `jumby dev` leaderboard definitions. |
 | `leaderboards[].id` | string | Required and unique, 1–64 characters. Starts with a lowercase letter or digit; remaining characters may also include `_` and `-`. |
 | `leaderboards[].name` | string | Required, 1–100 characters. |
 | `leaderboards[].sort` | string | `desc` (default, highest first) or `asc` (lowest first). |
 | `leaderboards[].period` | string | `all_time` (default), `daily`, `weekly`, or `monthly`. |
+
+These settings only configure the local mock. Hosted leaderboards use `all`, `daily`, or `weekly` and rank highest score first; the first accepted score creates the board for that game and period.
 
 ## Environment variables
 
@@ -304,7 +319,7 @@ For package-based projects, `jumby dev` sets `JUMBY_LOCAL_DEV=1`, `JUMBY_GAME_SL
 | SDK doesn't initialize | Open the Playtest URL rather than the raw game URL and check the Inspector and browser console. For the HTML starter, check that the browser can load the hosted SDK. |
 | Assets work locally but not after upload | Avoid root-relative asset URLs. In Vite, set `base: "./"`, rebuild, and run `jumby validate`. |
 | Wrong account or API | Run `jumby whoami` to check your identity, API URL, and credential source. Clear an unintended environment override or sign in again. |
-| Publish fails validation or upload | Check `jumby validate --json` or `jumby publish --dry-run --json`. Use `--archive` when you want a ZIP, but it does not bypass validation. |
+| Publish fails validation or upload | Check `jumby validate --json` or `jumby publish --dry-run --json`. If you have more than 250 files, combine assets (e.g. use sprite atlases). For artifact upload HTTP 503, try again later. |
 | A deleted game ID is still in your config | Replace it with the intended game's ID or remove it before publishing as a new game. |
 
 ## Contributing

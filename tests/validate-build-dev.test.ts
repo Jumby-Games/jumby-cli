@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -146,7 +146,7 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     );
     await writeFile(
       path.join(dir, "dist/assets/index.js"),
-      "console.log('built');"
+      await readFile(path.join(dir, "src/main.ts"), "utf8")
     );
 
     const report = await runValidate({ cwd: dir, quiet: true });
@@ -154,6 +154,50 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
     expect(report.errorCount).toBe(0);
     expect(report.warningCount).toBe(0);
     expect(report.stats?.fileCount).toBe(2);
+  });
+
+  it("checks built SDK calls, ignoring source, JS strings/comments, and non-script HTML", async () => {
+    const dir = await makeTempDir();
+    await runInit({ cwd: dir, name: "SDK Checks", template: "minimal", yes: true, skipInstall: true });
+    await mkdir(path.join(dir, "dist"));
+    const entry = path.join(dir, "dist/index.html");
+    await writeFile(entry, `<!doctype html>
+      <p>jumby.initialize({ gameId, shellOrigin }); jumby.ready();</p>
+      <!-- <script>jumby.initialize(); jumby.ready();</script> -->
+      <script>
+        // jumby.initialize(); jumby.ready();
+        const text = "jumby.initialize(); jumby.ready();";
+        j.initialize({ gameId, shellOrigin }); j.ready();
+      </script>`);
+    const report = await runValidate({ cwd: dir, quiet: true });
+    expect(report.issues.map(({ code, severity }) => [code, severity])).toEqual([
+      ["SDK_INITIALIZE_MISSING", "error"],
+      ["SDK_LIFECYCLE_MISSING", "error"],
+    ]);
+    expect((await runValidate({ cwd: dir, skipBuildCheck: true, quiet: true })).valid).toBe(true);
+
+    await writeFile(entry, "<!doctype html><script>window . JumbySDK . initialize({ gameId, shellOrigin }); sdk . loadingStart();</script>");
+    expect((await runValidate({ cwd: dir, quiet: true })).valid).toBe(true);
+  });
+
+  it("rejects a non-root entry and more than 250 files without strict mode", async () => {
+    const dir = await makeTempDir();
+    await runInit({ cwd: dir, name: "Artifact Limits", yes: true });
+    const assets = Array.from({ length: 248 }, (_, i) => path.join(dir, "game", `asset-${i}.txt`));
+    await Promise.all(assets.slice(0, -1).map((file) => writeFile(file, "asset")));
+    expect((await runValidate({ cwd: dir, quiet: true })).valid).toBe(true);
+    await writeFile(assets.at(-1)!, "asset");
+    const configPath = path.join(dir, "jumby.config.json");
+    const config = JSON.parse(await readFile(configPath, "utf8"));
+    await rename(path.join(dir, "game/index.html"), path.join(dir, "game/custom.html"));
+    await writeFile(configPath, JSON.stringify({ ...config, entry: "game/custom.html" }));
+    const report = await runValidate({ cwd: dir, quiet: true });
+    expect(report.valid).toBe(false);
+    expect(report.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "ENTRY_NOT_ROOT_INDEX", severity: "error" }),
+      expect.objectContaining({ code: "ARTIFACT_FILE_COUNT_EXCEEDED", severity: "error" }),
+    ]));
+    expect(JSON.stringify(report)).not.toContain("--archive");
   });
 
   it('enforces jumby.levels usage when progression is "levels" and leaves non-level games unaffected', async () => {
@@ -174,6 +218,8 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
 
     const configPath = path.join(dir, "jumby.config.json");
     const mainPath = path.join(dir, "src/main.ts");
+    const builtPath = path.join(dir, "dist/main.js");
+    await writeFile(builtPath, await readFile(mainPath));
     const baseConfig = JSON.parse(
       await readFile(configPath, "utf8")
     ) as Record<string, unknown>;
@@ -197,6 +243,7 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
       mainPath,
       `${originalMain}\nconst levels = { start: () => {} }; levels.start();\n`
     );
+    await writeFile(builtPath, await readFile(mainPath));
     const missingLevelsReport = await runValidate({ cwd: dir, quiet: true });
     expect(missingLevelsReport.valid).toBe(false);
     const levelsIssue = missingLevelsReport.issues.find(
@@ -209,6 +256,7 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
       mainPath,
       `${originalMain}\njumby.levels.configure({ mode: "sequential", levels: [{ id: "1" }] });\njumby.levels.start("1");\njumby.levels.complete("1", { stars: 3 });\n`
     );
+    await writeFile(builtPath, await readFile(mainPath));
     const directReport = await runValidate({ cwd: dir, quiet: true });
     expect(directReport.valid).toBe(true);
     expect(directReport.issues.map((i) => i.code)).not.toContain("SDK_LEVELS_MISSING");
@@ -218,6 +266,7 @@ describe("jumby validate, build, and v1 local shell emulator", () => {
       mainPath,
       `${originalMain}\nconst { levels } = jumby;\nvoid levels.current();\n`
     );
+    await writeFile(builtPath, await readFile(mainPath));
     const aliasedReport = await runValidate({ cwd: dir, quiet: true });
     expect(aliasedReport.valid).toBe(true);
     expect(aliasedReport.issues.map((i) => i.code)).not.toContain("SDK_LEVELS_MISSING");
